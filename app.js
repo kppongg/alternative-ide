@@ -74,6 +74,11 @@ function init() {
     suggest: { showWords: false, preview: true }, quickSuggestions: { other: true, comments: false, strings: false },
     fixedOverflowWidgets: true, scrollBeyondLastLine: false, padding: { top: 8 },
   });
+  // ฟอนต์โหลดเสร็จหลังสร้าง editor: ให้วัดความกว้างตัวอักษรใหม่ ไม่งั้นคลิกแล้วเคอร์เซอร์ไปผิดตัว
+  const remeasure = () => { try { monaco.editor.remeasureFonts(); } catch (e) {} };
+  Promise.all(['400 14px "IBM Plex Mono"', 'italic 400 14px "IBM Plex Mono"', '700 14px "IBM Plex Mono"'].map((f) => document.fonts.load(f).catch(() => {})))
+    .then(() => document.fonts.ready).then(remeasure);
+  document.fonts.addEventListener('loadingdone', remeasure);
   editor.onDidChangeCursorPosition((e) => { $('#st-pos').textContent = `บรรทัด ${e.position.lineNumber}, ตัวที่ ${e.position.column}`; });
   registerLanguage();
   bindKeys();

@@ -24,7 +24,9 @@ let busy = false;
 let boardPorts = [], uf2Drive = null, chosenPort = null;
 let lastErrors = [];
 let fontSize = +(localStorage.getItem('fontSize') || 15);
-let ws = null, preview = null, regenLock = false;   // Blockly workspace + read-only code preview
+let ws = null, preview = null, regenLock = false;
+// โทรศัพท์ / ไอแพด (จอสัมผัส ไม่มีเมาส์): ใช้เขียนโปรแกรมและจำลองได้ แต่อัปโหลดลงบอร์ดต้องใช้คอมพิวเตอร์
+if (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches) document.documentElement.classList.add('mobile');   // Blockly workspace + read-only code preview
 const blockMode = () => !!(sketch && sketch.blocks != null);
 
 // ====================================================================== Monaco
@@ -488,11 +490,50 @@ function bindUi() {
   $('#btn-serial-connect').onclick = () => (serialPort ? serialClose() : serialOpen());
   $('#serial-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') serialSend(); });
   $('#serial-baud').onchange = async () => { if (serialPort) { await serialClose(); serialOpen(); } };
+  bindSplits();
+  $('#btn-side').onclick = (e) => { e.stopPropagation(); $('.layout').classList.toggle('side-open'); };
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#side, #btn-side, .modal')) $('.layout').classList.remove('side-open'); });
+}
+// ---- ลากปรับขนาดส่วนต่าง ๆ (แผงข้อความ / แผงข้าง / โค้ดตัวอย่างข้างบล็อก) จำค่าไว้
+function bindSplits() {
+  const root = document.documentElement.style;
+  const narrow = () => innerWidth <= 900;
+  const S = { bottom: 130, side: 340, preview: narrow() ? 0 : 32 };
+  try { Object.assign(S, JSON.parse(localStorage.getItem('altide.splits') || '{}')); } catch (e) {}
+  const last = { bottom: S.bottom > 40 ? S.bottom : 130, side: S.side > 0 ? S.side : 340, preview: S.preview > 0 ? S.preview : 32 };
+  const apply = () => {
+    root.setProperty('--bottom-h', S.bottom + 'px');
+    root.setProperty('--side-w', S.side + 'px');
+    root.setProperty('--preview-w', S.preview + '%');
+    $('#bottom').classList.toggle('min', S.bottom <= 34); $('#btn-bottom-toggle').textContent = S.bottom <= 34 ? '▴' : '▾';
+    requestAnimationFrame(() => { if (ws) Blockly.svgResize(ws); });
+  };
+  const save = () => { try { localStorage.setItem('altide.splits', JSON.stringify(S)); } catch (e) {} };
+  const drag = (el, fn) => {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add('drag'); document.body.classList.add('dragging');
+      document.body.style.cursor = getComputedStyle(el).cursor;
+      const mv = (ev) => { fn(ev); apply(); };
+      const up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); el.classList.remove('drag'); document.body.classList.remove('dragging'); document.body.style.cursor = ''; save(); };
+      el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    });
+  };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  drag($('#split-bottom'), (e) => { const r = $('.center').getBoundingClientRect(); let h = r.bottom - e.clientY; h = clamp(h, 34, r.height - 80); if (h < 60) h = 34; S.bottom = Math.round(h); if (h > 34) last.bottom = S.bottom; });
+  drag($('#split-side'), (e) => { const r = $('.layout').getBoundingClientRect(); let w = r.right - e.clientX; w = clamp(w, 0, r.width - 320); if (w < 140) w = 0; S.side = Math.round(w); if (w) last.side = S.side; });
+  drag($('#split-preview'), (e) => { const r = $('#blockview').getBoundingClientRect(); let p = (r.right - e.clientX) / r.width * 100; p = clamp(p, 0, 80); if (p * r.width / 100 < 140) p = 0; S.preview = Math.round(p * 10) / 10; if (p) last.preview = S.preview; });
+  $('#split-bottom').ondblclick = () => { S.bottom = S.bottom > 34 ? 34 : last.bottom; apply(); save(); };
+  $('#split-side').ondblclick = () => { S.side = S.side ? 0 : last.side; apply(); save(); };
+  $('#split-preview').ondblclick = () => { S.preview = S.preview ? 0 : last.preview; apply(); save(); };
+  // ปุ่ม ▾ / ▴ เดิม และการเปิดแผงจากที่อื่น ใช้ค่าเดียวกัน
+  $('#btn-bottom-toggle').onclick = () => { S.bottom = S.bottom > 34 ? 34 : last.bottom; apply(); save(); };
+  bindSplits.openBottom = () => { if (S.bottom <= 34) { S.bottom = last.bottom; apply(); save(); } };
+  apply();
 }
 function showPanel(name) {
   document.querySelectorAll('.btab').forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
   document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + name));
-  $('#bottom').classList.remove('min'); $('#btn-bottom-toggle').textContent = '▾';
+  if (bindSplits.openBottom) bindSplits.openBottom();
   $('#btn-serial').classList.toggle('active', name === 'serial');
 }
 

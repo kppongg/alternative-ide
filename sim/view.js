@@ -351,6 +351,7 @@ export function mount(el, sim) {
     try { localStorage.setItem('altide.simField', id); } catch (e) {}
   }
   // ---- เลือกช่องเริ่ม (สนามที่มีช่องหมายเลข)
+  { const hud = $('.sim-hud'); if (innerWidth <= 900) hud.classList.add('mini'); hud.title = 'แตะเพื่อย่อ/ขยาย'; hud.addEventListener('click', () => hud.classList.toggle('mini')); }
   const startSel = $('[data-a="start"]'), startLab = $('[data-a="startlab"]');
   $('[data-a="route"]').onclick = () => { if (window.routeDialog) window.routeDialog(); };
   function fillStarts(f) {

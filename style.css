@@ -14,9 +14,10 @@
   --blue: #6cb6ff;
   --ui: 'IBM Plex Sans Thai', 'Leelawadee UI', 'Segoe UI', sans-serif;
   --mono: 'IBM Plex Mono', Consolas, 'IBM Plex Sans Thai', monospace;
+  --bottom-h: 130px; --side-w: 340px; --preview-w: 32%;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); overflow: hidden; user-select: none; }
+html, body { margin: 0; height: 100%; height: 100dvh; touch-action: manipulation; background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); overflow: hidden; user-select: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: var(--text); }
 code { font-family: var(--mono); font-size: 12.5px; background: #2b2f37; color: #ffd28a; padding: 1px 5px; border-radius: 4px; }
@@ -68,7 +69,8 @@ body { display: grid; grid-template-rows: 52px 3px 1fr 26px; }
 @keyframes indet { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
 
 /* ---------- layout ---------- */
-.layout { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 5px var(--side-w); min-height: 0; }
+.side { min-width: 0; overflow: hidden; }
 .center { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
 .tabs { display: flex; flex-wrap: wrap; min-height: 38px; background: var(--bg2); border-bottom: 1px solid var(--line); flex: none; }   /* ไฟล์เยอะ ขึ้นบรรทัดใหม่ เห็นครบทุกไฟล์ */
 .tabs::-webkit-scrollbar { height: 4px; }
@@ -85,7 +87,7 @@ body { display: grid; grid-template-rows: 52px 3px 1fr 26px; }
 .ro { margin-left: 10px; align-self: center; font-size: 12px; color: var(--amber); border: 1px solid #6a4c14; border-radius: 10px; padding: 1px 9px; white-space: nowrap; }
 .editor { flex: 1; min-height: 0; }
 
-.bottom { flex: none; height: 230px; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--bg2); }
+.bottom { flex: none; height: var(--bottom-h); display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--bg2); }
 .bottom.min { height: 34px; }
 .bottom.min .panel { display: none !important; }
 .bottom-head { display: flex; align-items: center; height: 34px; padding: 0 6px; flex: none; }
@@ -174,7 +176,7 @@ select { height: 30px; background: var(--bg); border: 1px solid var(--line); bor
 .blockview { flex: 1; min-height: 0; display: flex; }
 .blockview[hidden] { display: none; }
 .blockly { flex: 1; min-width: 0; position: relative; }
-.preview { width: 34%; min-width: 260px; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.preview { width: var(--preview-w); min-width: 0; overflow: hidden; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
 .preview-head { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 12px; font-size: 12.5px; color: var(--muted); background: var(--bg2); border-bottom: 1px solid var(--line); flex: none; }
 .preview-head span { color: var(--dim); }
 .preview-ed { flex: 1; min-height: 0; }
@@ -260,3 +262,64 @@ select { height: 30px; background: var(--bg); border: 1px solid var(--line); bor
 .sim-import div { display: flex; gap: 8px; justify-content: flex-end; }
 .sim-import .btn { height: 32px; padding: 0 14px; }
 .sim-tip { position: absolute; top: 12px; right: 14px; font-size: 11.5px; color: #6b7480; pointer-events: none; }
+
+/* ---------- ตัวลากปรับขนาด ---------- */
+.split { flex: none; background: var(--line); touch-action: none; position: relative; z-index: 5; transition: background .15s; }
+.split::after { content: ''; position: absolute; inset: -5px; }       /* จับง่ายขึ้น */
+.split:hover, .split.drag { background: var(--amber); }
+.split-h { height: 4px; cursor: row-resize; }
+.split-v { width: 5px; cursor: col-resize; }
+.center { border-right: 0; }
+body.dragging, body.dragging * { cursor: inherit !important; user-select: none !important; }
+body.dragging iframe, body.dragging canvas { pointer-events: none; }
+#btn-side { display: none; }
+
+.btn, .menu-btn, .mode-btn, .board { white-space: nowrap; }
+@media (max-width: 1400px) { .topbar { gap: 12px; } .brand-name { display: none; } .actions { gap: 8px; } .actions .btn { padding: 0 12px; } #board-text { max-width: 110px; overflow: hidden; text-overflow: ellipsis; } }
+@media (max-width: 1200px) { .actions .btn:not(.primary) { font-size: 0; gap: 0; padding: 0 10px; } .actions .btn svg { width: 20px; height: 20px; } #board-text { display: none; } .board { padding: 0 10px; } }
+/* ---------- โทรศัพท์ / ไอแพด ---------- */
+html.mobile #btn-upload, html.mobile #btn-compile, html.mobile #board, html.mobile #btn-serial, html.mobile .btab[data-panel="serial"] { display: none; }
+@media (max-width: 900px) {
+  body { grid-template-rows: 48px 3px 1fr 24px; }
+  .topbar { gap: 8px; padding: 0 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .topbar::-webkit-scrollbar { display: none; }
+  .brand-name { display: none; }
+  .menu-btn { padding: 6px 8px; }
+  .actions { gap: 6px; }
+  .actions .btn { font-size: 0; gap: 0; padding: 0 10px; }
+  .actions .btn svg { width: 20px; height: 20px; }
+  .board { padding: 0 10px; }
+  #board-text { display: none; }
+  .menu-pop { position: fixed; top: 50px; left: 8px; right: 8px; min-width: 0; max-height: 75dvh; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  #split-side { display: none; }
+  #btn-side { display: inline-flex; }
+  .side { position: fixed; top: 51px; right: 0; bottom: 24px; width: min(88vw, 360px); z-index: 40; border-left: 1px solid var(--line); box-shadow: -14px 0 40px rgba(0,0,0,.5); transform: translateX(105%); transition: transform .2s; }
+  .layout.side-open .side { transform: none; }
+  .status { font-size: 11px; gap: 10px; overflow: hidden; white-space: nowrap; }
+  #st-file, #st-board { display: none; }
+  .split-h { height: 8px; }
+  .split-v { width: 10px; }
+}
+@media (max-width: 600px) {
+  body { grid-template-rows: auto 3px 1fr 24px; }
+  .topbar { flex-wrap: wrap; overflow: visible; padding: 4px 6px; row-gap: 4px; }
+  .actions { margin-left: 0; width: 100%; justify-content: space-between; }
+  .actions .btn, .actions .btn:not(.primary) { flex: 1; justify-content: center; font-size: 12px; gap: 5px; height: 34px; padding: 0 6px; }
+  .actions .btn svg { width: 16px; height: 16px; }
+  .mode { margin-left: auto; }
+  .side { top: 92px; }
+  .menu-pop { top: 46px; }
+  .blocklyToolboxCategory { padding: 2px 4px !important; }
+  .blocklyTreeLabel, .blocklyToolboxCategoryLabel { font-size: 12px !important; }
+}
+.sim-hud { cursor: pointer; }
+.sim-hud.mini .row:nth-child(n+3), .sim-hud.mini .sim-sens, .sim-hud.mini .sim-sens + * { display: none; }
+@media (max-width: 900px) {
+  .sim-bar { gap: 5px; padding: 5px 6px; font-size: 12px; }
+  .sim-bar .btn { height: 30px; padding: 0 8px; font-size: 12px; }
+  .sim-hud { left: 6px; bottom: 6px; width: 190px; padding: 6px 9px; font-size: 11.5px; }
+  .sim-tip { display: none; }
+  .sim-btns { right: 8px; bottom: 8px; gap: 6px; }
+  .sim-btns button { width: 46px; height: 46px; font-size: 13px; }
+}

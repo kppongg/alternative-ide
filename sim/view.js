@@ -191,6 +191,7 @@ const UI = `
   <label class="sim-lab" title="จำนวนนับเอนโค้ดเดอร์ต่อล้อหมุน 1 รอบของหุ่นจริง ตั้งให้ตรงแล้วระยะ encoder ในโค้ดจะวิ่งได้ระยะเท่าหุ่นจริง">เอนโค้ดเดอร์/รอบล้อ <input data-a="cpr" type="number" min="50" max="20000" step="10" style="width:64px"></label>
   <label class="sim-lab">สนาม <select data-a="field"></select></label>
   <label class="sim-lab" data-a="startlab" hidden>เริ่มช่อง <select data-a="start"></select></label>
+  <button class="btn small" data-a="route" hidden title="ใส่ลำดับช่อง เช่น 1-3-4-5-7-6-8-2 แล้วสร้างคำสั่งใส่ชุดคำสั่ง SET">วางเส้นทาง…</button>
   <button class="btn ghost" data-a="import" title="นำเข้ารูปลายสนามของตัวเอง (PNG / JPEG)">นำเข้า…</button>
   <input type="file" data-a="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" hidden>
   <label class="sim-lab">ความเร็ว <select data-a="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
@@ -351,9 +352,10 @@ export function mount(el, sim) {
   }
   // ---- เลือกช่องเริ่ม (สนามที่มีช่องหมายเลข)
   const startSel = $('[data-a="start"]'), startLab = $('[data-a="startlab"]');
+  $('[data-a="route"]').onclick = () => { if (window.routeDialog) window.routeDialog(); };
   function fillStarts(f) {
     const keys = f.starts ? Object.keys(f.starts) : [];
-    startLab.hidden = !keys.length;
+    startLab.hidden = !keys.length; $('[data-a="route"]').hidden = f.id !== 'zone8';
     startSel.innerHTML = keys.map((k) => `<option value="${k}">ช่อง ${k}</option>`).join('') + '<option value="" hidden>ที่วางเอง</option>';
     if (!keys.length) return;
     let k = null; try { k = localStorage.getItem('altide.simStart.' + f.id); } catch (e) {}

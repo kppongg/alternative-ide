@@ -420,7 +420,11 @@
     let funcs = '';
     // ชุดคำสั่ง SET: ที่ถูกเรียกแต่ยังไม่มีบล็อก ให้เป็นชุดว่าง (คอมไพล์ผ่าน)
     for (const n of G.setCalls) if (!(n in sets)) sets[n] = '';
-    for (const n of Object.keys(sets).sort((a, c) => a - c)) funcs += `\nvoid SET${n}() {\n${sets[n] || `  // ยังไม่มีคำสั่ง: ลากบล็อกใส่ "ชุดคำสั่ง SET ${n}"\n`}}\n`;
+    // ชุดคำสั่ง SET อยู่ในแท็บ xRUN.ino เหมือนตัวอย่าง 11
+    let xrun = '// แท็บนี้สร้างจากบล็อก "ชุดคำสั่ง SET" — แก้ที่บล็อก (หรือใช้ แก้ไข → วางเส้นทางสนาม)\n// เรียกใช้จากบล็อก "ทำชุดคำสั่ง SET" ในภารกิจ (ฟังก์ชัน RUN ในไฟล์หลัก)\n';
+    for (const n of Object.keys(sets).sort((a, c) => a - c)) xrun += `\nvoid SET${n}() {\n${sets[n] || `  // ยังไม่มีคำสั่ง: ลากบล็อกใส่ "ชุดคำสั่ง SET ${n}"\n`}}\n`;
+    xrun += '\nvoid END() {\n}\n';
+    generate.extraFiles = { 'xRUN.ino': xrun };
     for (const f of G.funcs) funcs += `\n${f.sig} {\n${f.body}}\n`;
     return T.main.replace('/*@GLOBALS@*/', globals).replace('/*@CFG@*/', cfg).replace('/*@SETUP@*/', setup)
       .replace('/*@RUN@*/', run).replace('/*@LOOP@*/', loop).replace('/*@FUNCS@*/', funcs);

@@ -317,6 +317,68 @@ async function onCloseRequest() {
   if (await askSaveFirst()) { await serialClose(); window.ide.closeConfirmed(); }
 }
 
+// ====================================================================== วางเส้นทางสนาม 120 ซม. (ช่อง 1–8) → SET
+function routeDialog() {
+  if (!sketch) return;
+  const last = (() => { try { return JSON.parse(localStorage.getItem('altide.route') || '{}'); } catch (e) { return {}; } })();
+  modal('วางเส้นทางสนาม 120 ซม.', `<p>ใส่ลำดับช่องที่จะวิ่ง เช่น <b>1-3-4-5-7-6-8-2</b> โปรแกรมจะหาทางเลี่ยงกำแพงให้ แล้วสร้างคำสั่ง FTurn / BTurn / FFd / BBd ใส่ชุดคำสั่ง SET ที่เลือก ช่วงที่ตรงกับ SET3 / SET4 ในตัวอย่างจะได้ค่าระยะที่จูนไว้แล้ว ช่วงอื่นใส่ 0 ไว้ให้จูนในสนามจริง</p>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:10px 0">
+    <label>ลำดับช่อง <input type="text" id="rt-seq" style="width:220px" value="${esc(last.seq || '1-3-4-5-7-6-8-2')}"></label>
+    <label>ใส่ใน <select id="rt-set">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}"${n === (last.set || 1) ? ' selected' : ''}>SET${n}</option>`).join('')}</select></label>
+  </div>
+  <pre id="rt-out" style="max-height:300px;overflow:auto;background:#14171b;border:1px solid #2c3139;border-radius:8px;padding:10px;font:13px/1.45 'IBM Plex Mono',monospace;white-space:pre"></pre>`,
+  [['ยกเลิก', closeModal], ['ใส่ในโปรแกรม', applyRoute, true]]);
+  const upd = () => { try { $('#rt-out').textContent = `void SET${$('#rt-set').value}() {\n${window.RX4Route.toC($('#rt-seq').value)}}`; $('#rt-out').style.color = ''; } catch (e) { $('#rt-out').textContent = e.message; $('#rt-out').style.color = 'var(--red)'; } };
+  $('#rt-seq').oninput = upd; $('#rt-set').onchange = upd; upd(); $('#rt-seq').focus();
+}
+function applyRoute() {
+  const seqText = $('#rt-seq').value, n = +$('#rt-set').value;
+  let p;
+  try { p = window.RX4Route.plan(seqText); } catch (e) { return; }
+  const seq = p.seq.join('-');
+  try { localStorage.setItem('altide.route', JSON.stringify({ seq, set: n })); } catch (e) {}
+  closeModal();
+  if (blockMode()) {
+    // บล็อก: แทนที่ "ชุดคำสั่ง SET n" (หรือสร้างใหม่) และให้ภารกิจเรียก SET n
+    const old = ws.getAllBlocks(false).find((b) => b.type === 'rx4_setdef' && +b.getFieldValue('N') === n);
+    let xy = old ? old.getRelativeToSurfaceXY() : null;
+    if (old) old.dispose(false);
+    const list = window.RX4Route.toBlocks(seqText);
+    const chain = (arr) => arr.reduceRight((next, b) => (next ? { ...b, next: { block: next } } : b), null);
+    if (!xy) { const bb = ws.getBlocksBoundingBox(); xy = { x: bb.left, y: bb.bottom + 40 }; }
+    const def = Blockly.serialization.blocks.append({ type: 'rx4_setdef', x: xy.x, y: xy.y, fields: { N: n, NOTE: seq }, inputs: { DO: { block: chain(list) } } }, ws);
+    def.numbered_ = true;
+    let run = ws.getAllBlocks(false).find((b) => b.type === 'rx4_run');
+    const calls = ws.getAllBlocks(false).some((b) => b.type === 'rx4_setcall' && String(b.getFieldValue('N')) === String(n) && b.getRootBlock().type === 'rx4_run');
+    if (!run) run = Blockly.serialization.blocks.append({ type: 'rx4_run', x: xy.x, y: xy.y - 140, inputs: { DO: { block: { type: 'rx4_setcall', fields: { N: String(n) }, next: { block: { type: 'rx4_st' } } } } } }, ws);
+    else if (!calls) {
+      const c = Blockly.serialization.blocks.append({ type: 'rx4_setcall', fields: { N: String(n) } }, ws);
+      const conn = run.getInput('DO').connection, first = conn.targetBlock();
+      if (first) first.previousConnection.disconnect();
+      conn.connect(c.previousConnection);
+      if (first) c.nextConnection.connect(first.previousConnection);
+    }
+    log(`ใส่เส้นทาง ${seq} ในบล็อก "ชุดคำสั่ง SET ${n}" แล้ว\n`, 'ok');
+  } else {
+    // โค้ด C: แทนที่ตัวฟังก์ชัน SETn() ในแท็บ xRUN.ino (หรือไฟล์หลัก) ถ้าไม่มีให้เพิ่มท้ายไฟล์
+    const body = window.RX4Route.toC(seqText);
+    const f = sketch.files.find((x) => x.name.toLowerCase() === 'xrun.ino') || sketch.files[0];
+    const m = f.model, src = m.getValue(), re = new RegExp('void\\s+SET' + n + '\\s*\\(\\s*\\)\\s*\\{');
+    const hit = re.exec(src);
+    let out;
+    if (hit) {
+      let i = hit.index + hit[0].length, depth = 1;
+      for (; i < src.length && depth; i++) { if (src[i] === '{') depth++; else if (src[i] === '}') depth--; }
+      out = src.slice(0, hit.index + hit[0].length) + '\n' + body + src.slice(i - 1);
+    } else out = src.replace(/\s*$/, '\n') + `\nvoid SET${n}() {\n${body}}\n`;
+    m.pushEditOperations([], [{ range: m.getFullModelRange(), text: out }], () => null);
+    showTab(sketch.files.indexOf(f));
+    const main = sketch.files[0].model.getValue(), runM = /void\s+RUN\s*\(\s*\)\s*\{([\s\S]*?)\n\}/.exec(main);
+    const called = runM && new RegExp('^\\s*SET' + n + '\\s*\\(', 'm').test(runM[1]);
+    log(`ใส่เส้นทาง ${seq} ใน SET${n}() แท็บ ${f.name} แล้ว${called ? '' : ` — อย่าลืมเรียก SET${n}(); ใน RUN() ของไฟล์หลัก`}\n`, 'ok');
+  }
+  if (simApi && simApi.useStart && sim) { try { const fs = document.querySelector('[data-a=field]'); if (fs && fs.value === 'zone8') simApi.useStart(String(p.seq[0])); } catch (e) {} }
+}
 // ====================================================================== menus
 async function buildMenus() {
   const info = await window.ide.info();
@@ -349,6 +411,8 @@ async function buildMenus() {
       item('ใส่/เอา คอมเมนต์ //', 'Ctrl+/', () => editor.getAction('editor.action.commentLine').run()),
       item('จัดย่อหน้าอัตโนมัติ', 'Shift+Alt+F', () => editor.getAction('editor.action.formatDocument')?.run()),
       item('เลือกทั้งหมด', 'Ctrl+A', () => editor.setSelection(editor.getModel().getFullModelRange())),
+      '-',
+      item('วางเส้นทางสนาม 120 ซม. → SET…', '', routeDialog),
       '-',
       item('ขยายตัวอักษร', 'Ctrl+=', () => zoom(1)),
       item('ย่อตัวอักษร', 'Ctrl+-', () => zoom(-1)),
@@ -792,7 +856,8 @@ function loadWorkspace(json) {
 // บล็อกหมวด RAPTOR X4 ใช้ชุดคำสั่งจากตัวอย่าง 11: เพิ่ม/อัปเดตแท็บชุดคำสั่งให้เอง (เอาออกเมื่อเลิกใช้และยังไม่ได้แก้)
 function syncSPT(use) {
   const T = window.RX4SPT; if (!T) return;
-  for (const [name, content] of Object.entries(T.files)) {
+  const all = { ...T.files, ...(window.RX4Blocks.generate.extraFiles || {}) };
+  for (const [name, content] of Object.entries(all)) {
     const i = sketch.files.findIndex((f) => f.name === name);
     if (use && i < 0) {
       const model = monaco.editor.createModel(content, lang(name));
@@ -800,7 +865,7 @@ function syncSPT(use) {
       sketch.files.push({ name, model, savedVer: -1, spt: true });
       sketch.removed = sketch.removed.filter((r) => r !== name);
     } else if (use && sketch.files[i].model.getValue() !== content) sketch.files[i].model.setValue(content);
-    else if (!use && i > 0 && sketch.files[i].model.getValue() === content) {
+    else if (!use && i > 0 && (sketch.files[i].model.getValue() === content || name === 'xRUN.ino')) {
       if (sketch.files[i].savedVer !== -1) sketch.removed.push(name);
       sketch.files[i].model.dispose(); sketch.files.splice(i, 1);
     }

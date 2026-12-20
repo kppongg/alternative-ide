@@ -1,0 +1,911 @@
+/* Alternative IDE — renderer */
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+const TEMPLATE = `#include <RaptorX4.h>
+
+void setup() {
+  Serial.begin(115200);
+  raptorBegin();
+  beep();
+}
+
+void loop() {
+
+}
+`;
+
+let monaco, editor;
+let sketch = null;      // {dir, name, readOnly, isNew, files:[{name, model, savedVer}], removed:[]}
+let active = 0;
+let busy = false;
+let boardPorts = [], uf2Drive = null, chosenPort = null;
+let lastErrors = [];
+let fontSize = +(localStorage.getItem('fontSize') || 15);
+let ws = null, preview = null, regenLock = false;   // Blockly workspace + read-only code preview
+const blockMode = () => !!(sketch && sketch.blocks != null);
+
+// ====================================================================== Monaco
+window.MonacoEnvironment = {
+  getWorkerUrl: () => 'vendor/vs/base/worker/workerMain.js',
+};
+require.config({ paths: { vs: 'vendor/vs' } });
+require(['vs/editor/editor.main'], () => { monaco = window.monaco; init(); });
+
+function init() {
+  monaco.editor.defineTheme('alt-dark', {
+    base: 'vs-dark', inherit: true,
+    rules: [
+      { token: 'comment', foreground: '6c7a89', fontStyle: 'italic' },
+      { token: 'keyword', foreground: 'F5A623' },
+      { token: 'keyword.directive', foreground: 'c792ea' },
+      { token: 'string', foreground: 'a5d6a7' },
+      { token: 'number', foreground: 'f78c6c' },
+      { token: 'type', foreground: '6cb6ff' },
+      { token: 'identifier', foreground: 'e6e8eb' },
+      { token: 'delimiter', foreground: '9aa3ae' },
+    ],
+    colors: {
+      'editor.background': '#14161a',
+      'editor.foreground': '#e6e8eb',
+      'editorLineNumber.foreground': '#4b535e',
+      'editorLineNumber.activeForeground': '#F5A623',
+      'editor.lineHighlightBackground': '#1c1f25',
+      'editor.selectionBackground': '#3a3220',
+      'editorCursor.foreground': '#F5A623',
+      'editorIndentGuide.background1': '#22262d',
+      'editorBracketMatch.border': '#F5A623',
+      'editorSuggestWidget.background': '#1e2227',
+      'editorSuggestWidget.selectedBackground': '#3a3220',
+      'editorSuggestWidget.highlightForeground': '#F5A623',
+      'editorHoverWidget.background': '#1e2227',
+      'editorError.foreground': '#ff6b6b',
+      'minimap.background': '#14161a',
+      'scrollbarSlider.background': '#2d323a99',
+    },
+  });
+  editor = monaco.editor.create($('#editor'), {
+    theme: 'alt-dark', language: 'cpp', automaticLayout: true,
+    fontFamily: "'IBM Plex Mono', Consolas, 'IBM Plex Sans Thai', monospace", fontSize,
+    lineNumbers: 'on', minimap: { enabled: true, scale: 1 }, tabSize: 2, insertSpaces: true,
+    renderWhitespace: 'none', smoothScrolling: true, cursorBlinking: 'smooth', glyphMargin: true,
+    suggest: { showWords: false, preview: true }, quickSuggestions: { other: true, comments: false, strings: false },
+    fixedOverflowWidgets: true, scrollBeyondLastLine: false, padding: { top: 8 },
+  });
+  editor.onDidChangeCursorPosition((e) => { $('#st-pos').textContent = `บรรทัด ${e.position.lineNumber}, ตัวที่ ${e.position.column}`; });
+  registerLanguage();
+  bindKeys();
+  buildMenus();
+  bindUi();
+  window.ide.onLog(onLog);
+  window.ide.onPorts(onPorts);
+  window.ide.ports().then(onPorts);
+  window.ide.onCloseRequest(onCloseRequest);
+  window.ide.info().then((i) => { $('#st-ver').textContent = 'v' + i.version; if (!i.vendorOk) log('ไม่พบ arduino-cli ในโฟลเดอร์ของโปรแกรม — ติดตั้งใหม่\n', 'err'); });
+  initBlocks();
+  initSide();
+  newSketch('blocks');
+}
+
+// ---------------------------------------------------------------- language: autocomplete / hover / signature help
+const CMD = new Map();
+function parseSig(sig) {
+  const m = sig.match(/^(.*?)\s*([A-Za-z_]\w*)\((.*)\)$/);
+  const params = m[3].trim() ? m[3].split(',').map((p) => p.trim()) : [];
+  return { ret: m[1], name: m[2], params, sig };
+}
+function registerLanguage() {
+  for (const [sig, doc, group, inc] of window.RX4_COMMANDS) {
+    const p = parseSig(sig);
+    const list = CMD.get(p.name) || [];
+    list.push({ ...p, doc, group, inc });
+    CMD.set(p.name, list);
+  }
+  const K = monaco.languages.CompletionItemKind;
+  monaco.languages.registerCompletionItemProvider('cpp', {
+    triggerCharacters: ['.'],
+    provideCompletionItems(model, pos) {
+      const word = model.getWordUntilPosition(pos);
+      const range = { startLineNumber: pos.lineNumber, endLineNumber: pos.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+      const before = model.getLineContent(pos.lineNumber).slice(0, word.startColumn - 1);
+      if (/\bSerial\d?\.$/.test(before)) {
+        return { suggestions: window.RX4_SERIAL.map(([sig, doc]) => {
+          const name = sig.replace(/\(.*/, '');
+          const args = sig.match(/\((.*)\)/)[1];
+          return { label: { label: name, detail: '(' + args + ')' }, kind: K.Method, documentation: { value: doc }, insertText: args ? `${name}($1)` : `${name}()`, insertTextRules: 4, range, sortText: '0' + name };
+        }) };
+      }
+      if (/\.\s*$/.test(before)) return { suggestions: [] };
+      const sugg = [];
+      for (const [name, list] of CMD) {
+        const c = list[0];
+        const req = c.params.filter((p) => !p.includes('='));
+        const snip = `${name}(${req.map((p, i) => '${' + (i + 1) + ':' + p.split(/\s+/).pop().replace(/[*&]/g, '') + '}').join(', ')})`;
+        sugg.push({
+          label: { label: name, detail: '(' + c.params.join(', ') + ')', description: c.doc.length > 46 ? c.doc.slice(0, 44) + '…' : c.doc },
+          kind: c.group === 'Arduino' ? K.Function : K.Method,
+          documentation: { value: docMd(list) },
+          detail: c.sig,
+          insertText: snip, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          range, sortText: (c.group === 'Arduino' ? '2' : '1') + name,
+        });
+      }
+      for (const [label, body, doc] of window.RX4_SNIPPETS) {
+        sugg.push({ label: { label, description: 'โครงคำสั่ง' }, kind: K.Snippet, documentation: doc, detail: doc, insertText: body, insertTextRules: 4, range, sortText: '3' + label });
+      }
+      for (const kw of ['Serial', 'HIGH', 'LOW', 'INPUT', 'OUTPUT', 'INPUT_PULLUP', 'true', 'false', 'RX4_BRAKE', 'RX4_COAST', 'A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'int', 'long', 'float', 'bool', 'void', 'unsigned', 'const', 'return', 'break', 'while', 'for', 'if', 'else', 'switch', 'case', '#include', '#define']) {
+        sugg.push({ label: kw, kind: K.Keyword, insertText: kw, range, sortText: '4' + kw });
+      }
+      return { suggestions: sugg };
+    },
+  });
+  monaco.languages.registerHoverProvider('cpp', {
+    provideHover(model, pos) {
+      const w = model.getWordAtPosition(pos);
+      if (!w || !CMD.has(w.word)) return null;
+      return { range: new monaco.Range(pos.lineNumber, w.startColumn, pos.lineNumber, w.endColumn), contents: [{ value: docMd(CMD.get(w.word)) }] };
+    },
+  });
+  monaco.languages.registerSignatureHelpProvider('cpp', {
+    signatureHelpTriggerCharacters: ['(', ','],
+    signatureHelpRetriggerCharacters: [','],
+    provideSignatureHelp(model, pos) {
+      const text = model.getValueInRange({ startLineNumber: pos.lineNumber, startColumn: 1, endLineNumber: pos.lineNumber, endColumn: pos.column });
+      let depth = 0, comma = 0, i = text.length - 1;
+      for (; i >= 0; i--) {
+        const ch = text[i];
+        if (ch === ')') depth++;
+        else if (ch === '(') { if (depth === 0) break; depth--; }
+        else if (ch === ',' && depth === 0) comma++;
+      }
+      if (i < 0) return null;
+      const name = (text.slice(0, i).match(/([A-Za-z_]\w*)\s*$/) || [])[1];
+      if (!name || !CMD.has(name)) return null;
+      const sigs = CMD.get(name).map((c) => ({ label: `${c.name}(${c.params.join(', ')})`, documentation: { value: c.doc }, parameters: c.params.map((p) => ({ label: p })) }));
+      return { value: { signatures: sigs, activeSignature: 0, activeParameter: comma }, dispose() {} };
+    },
+  });
+}
+function docMd(list) {
+  return list.map((c) => `**${c.sig}**\n\n${c.doc}` + (c.inc ? `\n\n_ต้องมี_ \`#include <${c.inc}>\`` : '')).join('\n\n---\n\n');
+}
+
+// ====================================================================== sketch model
+function lang(name) { return /\.(ino|c|cpp|h|hpp)$/i.test(name) ? 'cpp' : 'plaintext'; }
+function loadSketch(sk, { isNew = false } = {}) {
+  if (sketch) sketch.files.forEach((f) => f.model.dispose());
+  sketch = {
+    dir: sk.dir, name: sk.name, readOnly: !!sk.readOnly, isNew, removed: [],
+    files: sk.files.map((f) => {
+      const model = monaco.editor.createModel(f.content.replace(/\r\n/g, '\n'), lang(f.name));
+      model.onDidChangeContent(() => { renderTabs(); });
+      return { name: f.name, model, savedVer: isNew ? -1 : model.getAlternativeVersionId() };
+    }),
+  };
+  sketch.blocks = sk.blocks != null ? sk.blocks : null;
+  sketch.savedBlocks = isNew ? undefined : sketch.blocks;
+  active = 0;
+  clearMarkers(); showEmpty();
+  applyMode();
+  if (blockMode()) loadWorkspace(sketch.blocks);
+  showTab(0);
+  document.title = `${sk.name} — Alternative IDE`;
+}
+function newSketch(kind = 'blocks', example) {
+  return window.ide.newName().then((n) => {
+    const name = example ? example.name : n.name;
+    const dir = example ? n.dir.replace(/[^\\/]+$/, name) : n.dir;
+    loadSketch({ dir, name, files: [{ name: name + '.ino', content: kind === 'blocks' ? '' : TEMPLATE }],
+      blocks: kind === 'blocks' ? JSON.stringify(example ? example.json : window.RX4Blocks.START) : null, readOnly: !!example }, { isNew: true });
+  });
+}
+const isDirty = (f) => f.model.getAlternativeVersionId() !== f.savedVer;
+const anyDirty = () => sketch && (sketch.files.some(isDirty) || sketch.removed.length > 0 || sketch.blocks !== sketch.savedBlocks);
+
+function showTab(i) {
+  active = i;
+  const f = sketch.files[i];
+  editor.setModel(f.model);
+  if (preview) preview.setModel(sketch.files[0].model);
+  editor.focus();
+  $('#st-file').textContent = sketch.dir + '\\' + f.name;
+  renderTabs();
+}
+function renderTabs() {
+  const el = $('#tabs');
+  const errCount = {};
+  lastErrors.forEach((e) => { if (e.file) errCount[e.file] = (errCount[e.file] || 0) + 1; });
+  el.innerHTML = '';
+  sketch.files.forEach((f, i) => {
+    const b = document.createElement('button');
+    b.className = 'tab' + (i === active ? ' active' : '');
+    b.innerHTML = `<span>${esc(f.name)}</span>` + (errCount[f.name] ? `<span class="err">${errCount[f.name]}</span>` : '') +
+      (isDirty(f) ? '<span class="dirty" title="ยังไม่ได้บันทึก"></span>' : '') + (i > 0 ? '<span class="x" title="ลบแท็บนี้">×</span>' : '');
+    b.onclick = (ev) => { if (ev.target.classList.contains('x')) removeTab(i); else showTab(i); };
+    b.oncontextmenu = (ev) => { ev.preventDefault(); if (i > 0) renameTab(i); };
+    el.appendChild(b);
+  });
+  const add = document.createElement('button');
+  add.className = 'tab-add'; add.title = 'เพิ่มแท็บใหม่'; add.textContent = '+';
+  add.onclick = addTab;
+  el.appendChild(add);
+  if (sketch.readOnly) { const r = document.createElement('span'); r.className = 'ro'; r.textContent = 'ตัวอย่าง · กดบันทึกเพื่อเก็บเป็นของตัวเอง'; el.appendChild(r); }
+  document.title = `${anyDirty() ? '● ' : ''}${sketch.name} — Alternative IDE`;
+}
+async function addTab() {
+  const name = await prompt('เพิ่มแท็บใหม่', 'ตั้งชื่อแท็บ (ตัวอักษรอังกฤษ/ตัวเลข) เช่น <code>Motor</code> หรือ <code>config.h</code>', '');
+  if (!name) return;
+  let n = name.trim().replace(/[^\w.\-]/g, '_');
+  if (!/\.(ino|h|hpp|cpp|c)$/i.test(n)) n += '.ino';
+  if (sketch.files.some((f) => f.name.toLowerCase() === n.toLowerCase())) return alertBox('ชื่อซ้ำ', `มีแท็บ ${esc(n)} อยู่แล้ว`);
+  const model = monaco.editor.createModel('', lang(n));
+  model.onDidChangeContent(renderTabs);
+  sketch.files.push({ name: n, model, savedVer: -1 });
+  sketch.removed = sketch.removed.filter((r) => r !== n);
+  showTab(sketch.files.length - 1);
+}
+async function removeTab(i) {
+  const f = sketch.files[i];
+  const r = await window.ide.confirm({ message: `ลบแท็บ "${f.name}" ?`, detail: 'ไฟล์จะถูกลบเมื่อกดบันทึก', buttons: ['ลบ', 'ยกเลิก'] });
+  if (r !== 0) return;
+  if (f.savedVer !== -1) sketch.removed.push(f.name);
+  f.model.dispose();
+  sketch.files.splice(i, 1);
+  showTab(Math.min(active, sketch.files.length - 1));
+}
+async function renameTab(i) {
+  const f = sketch.files[i];
+  const name = await prompt('เปลี่ยนชื่อแท็บ', 'ชื่อใหม่', f.name);
+  if (!name || name === f.name) return;
+  let n = name.trim().replace(/[^\w.\-]/g, '_');
+  if (!/\.(ino|h|hpp|cpp|c)$/i.test(n)) n += '.ino';
+  if (f.savedVer !== -1) sketch.removed.push(f.name);
+  f.name = n; f.savedVer = -1;
+  renderTabs();
+}
+
+function payload() {
+  return { name: sketch.name, files: sketch.files.map((f) => ({ name: f.name, content: f.model.getValue() })) };
+}
+async function save() {
+  if (!sketch) return false;
+  if (sketch.readOnly) return saveAs();
+  await window.ide.save({ dir: sketch.dir, name: sketch.name, files: payload().files, removed: sketch.removed, blocks: sketch.blocks });
+  sketch.savedBlocks = sketch.blocks;
+  sketch.files.forEach((f) => { f.savedVer = f.model.getAlternativeVersionId(); });
+  sketch.removed = []; sketch.isNew = false;
+  window.ide.addRecent(sketch.dir);
+  renderTabs();
+  log(`บันทึกแล้ว: ${sketch.dir}\n`, 'ok');
+  return true;
+}
+async function saveAs() {
+  const r = await window.ide.saveAs({ ...payload(), blocks: sketch.blocks });
+  if (!r) return false;
+  const cur = active;
+  sketch.dir = r.dir; sketch.name = r.name; sketch.readOnly = false; sketch.isNew = false; sketch.removed = []; sketch.savedBlocks = sketch.blocks;
+  sketch.files.forEach((f, i) => { f.name = r.files[i].name; f.savedVer = f.model.getAlternativeVersionId(); });
+  window.ide.addRecent(r.dir);
+  showTab(cur);
+  log(`บันทึกแล้ว: ${r.dir}\n`, 'ok');
+  return true;
+}
+async function askSaveFirst() {
+  if (!anyDirty()) return true;
+  const r = await window.ide.confirm({ message: `บันทึก "${sketch.name}" ก่อนไหม?`, detail: 'มีการแก้ไขที่ยังไม่ได้บันทึก', buttons: ['บันทึก', 'ไม่บันทึก', 'ยกเลิก'] });
+  if (r === 2) return false;
+  if (r === 0) return save();
+  return true;
+}
+async function openSketch(p) {
+  if (!(await askSaveFirst())) return;
+  try {
+    const sk = await window.ide.open(p);
+    if (!sk) return;
+    loadSketch(sk);
+    window.ide.addRecent(sk.dir);
+    buildMenus();
+  } catch (e) { alertBox('เปิดไม่ได้', esc(e.message || e)); }
+}
+async function openExample(dir) {
+  if (!(await askSaveFirst())) return;
+  loadSketch(await window.ide.openExample(dir));
+}
+async function onCloseRequest() {
+  if (await askSaveFirst()) { await serialClose(); window.ide.closeConfirmed(); }
+}
+
+// ====================================================================== menus
+async function buildMenus() {
+  const info = await window.ide.info();
+  const item = (label, k, fn, dis) => ({ label, k, fn, dis });
+  const recent = info.recent.map((d) => item(d.split(/[\\/]/).pop(), '', () => openSketch(d)));
+  const M = {
+    file: [
+      item('สร้างโปรแกรมใหม่ (บล็อก)', 'Ctrl+N', async () => { if (await askSaveFirst()) newSketch('blocks'); }),
+      item('สร้างโปรแกรมใหม่ (โค้ด C)', '', async () => { if (await askSaveFirst()) newSketch('code'); }),
+      item('เปิด…', 'Ctrl+O', () => openSketch()),
+      recent.length ? { label: 'เปิดล่าสุด' } : null, ...recent,
+      '-',
+      item('บันทึก', 'Ctrl+S', save),
+      item('บันทึกเป็น…', 'Ctrl+Shift+S', saveAs),
+      item('เพิ่มแท็บใหม่', '', addTab),
+      window.ide.web ? item('ดาวน์โหลดลงเครื่อง (.zip)', '', webDownload, !sketch)
+        : item('เปิดโฟลเดอร์ของโปรแกรมนี้', '', () => window.ide.reveal(sketch.dir + '\\' + sketch.files[0].name), !sketch || sketch.isNew),
+      '-',
+      item('ตรวจโค้ด', 'Ctrl+R', compile),
+      item('อัปโหลดลงบอร์ด', 'Ctrl+U', upload),
+    ].filter(Boolean),
+    edit: [
+      item('เลิกทำ', 'Ctrl+Z', () => editor.trigger('m', 'undo')),
+      item('ทำซ้ำ', 'Ctrl+Y', () => editor.trigger('m', 'redo')),
+      '-',
+      item('ค้นหา', 'Ctrl+F', () => editor.getAction('actions.find').run()),
+      item('ค้นหาและแทนที่', 'Ctrl+H', () => editor.getAction('editor.action.startFindReplaceAction').run()),
+      item('ไปที่บรรทัด…', 'Ctrl+G', () => editor.getAction('editor.action.gotoLine').run()),
+      '-',
+      item('ใส่/เอา คอมเมนต์ //', 'Ctrl+/', () => editor.getAction('editor.action.commentLine').run()),
+      item('จัดย่อหน้าอัตโนมัติ', 'Shift+Alt+F', () => editor.getAction('editor.action.formatDocument')?.run()),
+      item('เลือกทั้งหมด', 'Ctrl+A', () => editor.setSelection(editor.getModel().getFullModelRange())),
+      '-',
+      item('ขยายตัวอักษร', 'Ctrl+=', () => zoom(1)),
+      item('ย่อตัวอักษร', 'Ctrl+-', () => zoom(-1)),
+    ],
+    help: [
+      item('อัปโหลดไม่ได้? (โหมด BOOTSEL)', '', showBootselHelp),
+      item('ปุ่มลัด', '', showKeys),
+      item('รายการคำสั่ง RaptorX4', '', showCommands),
+      '-',
+      item('เกี่ยวกับ Alternative IDE', '', () => alertBox('Alternative IDE', `เวอร์ชัน ${info.version}<br>โปรแกรมเขียนโค้ดสำหรับบอร์ด RAPTOR X4<br>ALTERNATIVE ROBOTICS<br><br><span style="color:var(--dim)">ใช้ arduino-cli + arduino-pico (Earle Philhower) + Monaco Editor</span>`)),
+    ],
+  };
+  const ex = await window.ide.examples();
+  M.examples = [{ label: 'บล็อก' }, ...window.RX4Blocks.EXAMPLES.map((e, i) => ({ label: e.title, num: 'B' + (i + 1), fn: async () => { if (await askSaveFirst()) newSketch('blocks', e); } })), '-', { label: 'โค้ด C · RaptorX4' }, ...ex.map((e) => ({ label: e.name.replace(/^\d+_/, '').replace(/_/g, ' '), num: (e.name.match(/^\d+/) || [''])[0], fn: () => openExample(e.dir) }))];
+  for (const [key, items] of Object.entries(M)) {
+    const pop = $('#menu-' + key);
+    pop.innerHTML = '';
+    for (const it of items) {
+      if (it === '-') { pop.insertAdjacentHTML('beforeend', '<div class="msep"></div>'); continue; }
+      if (!it.fn) { pop.insertAdjacentHTML('beforeend', `<div class="mlabel">${esc(it.label)}</div>`); continue; }
+      const b = document.createElement('button');
+      b.className = 'mi'; b.disabled = !!it.dis;
+      b.innerHTML = (it.num ? `<span class="num">${it.num}</span>` : '') + `<span>${esc(it.label)}</span>` + (it.k ? `<span class="k">${it.k}</span>` : '');
+      b.onclick = () => { closeMenus(); it.fn(); };
+      pop.appendChild(b);
+    }
+  }
+}
+function closeMenus() { document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')); }
+function zoom(d) { fontSize = Math.max(10, Math.min(28, fontSize + d)); editor.updateOptions({ fontSize }); localStorage.setItem('fontSize', fontSize); }
+
+// ====================================================================== keys & UI
+function bindKeys() {
+  const KM = monaco.KeyMod, KC = monaco.KeyCode;
+  editor.addCommand(KM.CtrlCmd | KC.KeyS, save);
+  editor.addCommand(KM.CtrlCmd | KM.Shift | KC.KeyS, saveAs);
+  editor.addCommand(KM.CtrlCmd | KC.KeyR, compile);
+  editor.addCommand(KM.CtrlCmd | KC.KeyU, upload);
+  editor.addCommand(KM.CtrlCmd | KC.KeyO, () => openSketch());
+  editor.addCommand(KM.CtrlCmd | KC.KeyN, async () => { if (await askSaveFirst()) newSketch(); });
+  editor.addCommand(KM.CtrlCmd | KM.Shift | KC.KeyM, toggleSerial);
+  editor.addCommand(KC.F5, () => { if (!simOpen) toggleSim(); else runSim(); });
+  editor.addCommand(KM.CtrlCmd | KC.Equal, () => zoom(1));
+  editor.addCommand(KM.CtrlCmd | KC.Minus, () => zoom(-1));
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest && e.target.closest('.monaco-editor')) return;
+    if (e.key === 'F5') { e.preventDefault(); if (!simOpen) toggleSim(); else runSim(); return; }
+    if (!e.ctrlKey) { if (e.key === 'Escape') { closeMenus(); closeModal(); } return; }
+    const k = e.key.toLowerCase();
+    const map = { s: e.shiftKey ? saveAs : save, r: compile, u: upload, o: () => openSketch(), m: e.shiftKey ? toggleSerial : null };
+    if (map[k]) { e.preventDefault(); map[k](); }
+  });
+}
+function bindUi() {
+  document.querySelectorAll('.menu-btn').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); const m = b.parentElement; const was = m.classList.contains('open'); closeMenus(); if (!was) m.classList.add('open'); };
+    b.onmouseenter = () => { if (document.querySelector('.menu.open') && !b.parentElement.classList.contains('open')) { closeMenus(); b.parentElement.classList.add('open'); } };
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.menu')) closeMenus(); });
+  $('#btn-compile').onclick = compile;
+  $('#btn-sim').onclick = toggleSim;
+  $('#btn-upload').onclick = upload;
+  $('#btn-serial').onclick = toggleSerial;
+  $('#board').onclick = choosePort;
+  document.querySelectorAll('.btab').forEach((b) => { b.onclick = () => showPanel(b.dataset.panel); });
+  $('#btn-clear').onclick = () => { if ($('#panel-serial').classList.contains('active')) $('#serial-out').textContent = ''; else $('#log').innerHTML = ''; };
+  $('#btn-bottom-toggle').onclick = () => { $('#bottom').classList.toggle('min'); $('#btn-bottom-toggle').textContent = $('#bottom').classList.contains('min') ? '▴' : '▾'; };
+  $('#btn-serial-connect').onclick = () => (serialPort ? serialClose() : serialOpen());
+  $('#serial-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') serialSend(); });
+  $('#serial-baud').onchange = async () => { if (serialPort) { await serialClose(); serialOpen(); } };
+}
+function showPanel(name) {
+  document.querySelectorAll('.btab').forEach((b) => b.classList.toggle('active', b.dataset.panel === name));
+  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + name));
+  $('#bottom').classList.remove('min'); $('#btn-bottom-toggle').textContent = '▾';
+  $('#btn-serial').classList.toggle('active', name === 'serial');
+}
+
+// ====================================================================== output log + progress
+function log(text, kind = 'out') {
+  const el = $('#log');
+  const span = document.createElement('span');
+  const t = stripAnsi(text);
+  span.className = kind === 'err' ? (/(error|ผิดพลาด|failed)/i.test(t) ? 'err' : '') : kind === 'info' ? 'info' : kind === 'ok' ? 'ok' : '';
+  span.textContent = t;
+  el.appendChild(span);
+  while (el.childNodes.length > 3000) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+function onLog({ text, kind }) {
+  log(text, kind);
+  const t = stripAnsi(text);
+  if (/Resetting|Converting to uf2|Scanning for RP2040|Flashing|Wrote \d+ bytes|กำลังอัปโหลด|คัดลอกไฟล์/.test(t)) {
+    const stage = /Wrote \d+ bytes/.test(t) ? 'เขียนลงบอร์ดเสร็จ' : /Flashing|คัดลอก/.test(t) ? 'กำลังเขียนลงบอร์ด…' : /Resetting/.test(t) ? 'กำลังรีเซ็ตบอร์ด…' : 'กำลังอัปโหลด…';
+    progress('run', stage, /Wrote|Flashing/.test(t) ? 92 : 75);
+  }
+}
+let progTimer = null;
+function progress(state, text, pct) {
+  const p = $('#progress');
+  p.className = 'progress' + (state === 'err' ? ' err' : state === 'done' ? ' done' : '');
+  $('#progress-text').textContent = text || '';
+  const st = $('#st-progress'); st.textContent = text || ''; st.style.color = state === 'err' ? 'var(--red)' : state === 'done' ? 'var(--green)' : 'var(--amber)';
+  if (progTimer) { clearInterval(progTimer); progTimer = null; }
+  if (state === 'run') $('#progress-bar').style.width = (pct || 5) + '%';
+  else if (state === 'est') {
+    const t0 = Date.now(); const est = pct; const cap = text && /อัปโหลด/.test(text) ? 60 : 92;
+    $('#progress-bar').style.width = '3%';
+    progTimer = setInterval(() => {
+      const f = Math.min(cap, 3 + (cap - 3) * (1 - Math.exp(-(Date.now() - t0) / est * 1.6)));
+      $('#progress-bar').style.width = f + '%';
+    }, 200);
+  } else $('#progress-bar').style.width = state === 'idle' ? '0' : '100%';
+  if (state === 'done' || state === 'err') setTimeout(() => { if (!busy) { p.className = 'progress'; $('#progress-bar').style.width = '0'; } }, 4000);
+}
+function setBusy(b) {
+  busy = b;
+  $('#btn-compile').disabled = b; $('#btn-upload').disabled = b;
+}
+
+// ====================================================================== compile / upload
+async function compile() {
+  if (busy || !sketch) return;
+  if (window.ide.web) return webOnly(false);
+  setBusy(true); showPanel('output');
+  $('#log').innerHTML = '';
+  const est = +(localStorage.getItem('est:' + sketch.name) || 25000);
+  progress('est', 'กำลังตรวจโค้ด…', est);
+  const r = await window.ide.compile(payload());
+  setBusy(false);
+  if (r.busy) return;
+  if (r.code === 0) localStorage.setItem('est:' + sketch.name, r.ms);
+  handleResult(r, 'compile');
+}
+async function upload(custom) {
+  if (custom instanceof Event) custom = null;
+  if (busy || !sketch) return;
+  if (window.ide.web) return webOnly(true);
+  const port = chosenPort && boardPorts.find((p) => p.address === chosenPort) ? chosenPort : (boardPorts.find((p) => p.pico) || {}).address;
+  if (!port && !uf2Drive) {
+    // still compile, then tell how to get into BOOTSEL
+    showBootselHelp(true);
+  }
+  setBusy(true); showPanel('output');
+  $('#log').innerHTML = '';
+  const reopen = !!serialPort;
+  await serialClose();
+  const est = +(localStorage.getItem('est:' + sketch.name) || 25000) + 6000;
+  progress('est', 'กำลังตรวจโค้ดและอัปโหลด…', est);
+  const r = await window.ide.upload({ sketch: custom || payload(), port });
+  setBusy(false);
+  if (r.busy) return;
+  if (r.stage === 'compile') return handleResult(r, 'compile');
+  if (r.code === 0) {
+    clearMarkers();
+    progress('done', 'อัปโหลดสำเร็จ');
+    log(`\nอัปโหลดสำเร็จ (${r.via})\n`, 'ok');
+    setCards(`<div class="ok-card"><h3>อัปโหลดสำเร็จ</h3><p>โปรแกรมถูกเขียนลงบอร์ดแล้ว (${esc(r.via)}) บอร์ดเริ่มทำงานทันที</p></div>`, 'good', 'สำเร็จ');
+    if (custom) Dash.clear();
+    if (custom || reopen || $('#panel-serial').classList.contains('active') || !$('#dash').hidden) setTimeout(() => serialOpen(true), 1800);
+    if (custom) setTimeout(() => sideTab('dash'), 100);
+    return;
+  }
+  progress('err', 'อัปโหลดไม่สำเร็จ');
+  if (r.noBoard) { showBootselHelp(); return; }
+  const errs = window.ThaiErrors.parse((r.out || '') + '\n' + (r.err || ''));
+  renderErrors(errs.length ? errs : [{ severity: 'error', file: null, line: 0, title: 'อัปโหลดไม่สำเร็จ', explain: 'ดูข้อความต้นฉบับด้านล่าง หรือใช้วิธี BOOTSEL (เมนู ช่วยเหลือ)', raw: [stripAnsi(r.err || '').trim().split('\n').slice(-6).join('\n')], tool: true }]);
+}
+// ฉบับเว็บ: ตรวจโค้ดและอัปโหลดต้องใช้โปรแกรมบนเครื่อง (arduino-cli)
+function webDownload() { if (sketch) window.ide.download({ ...payload(), blocks: sketch.blocks }).then(() => log('ดาวน์โหลดแล้ว: ' + sketch.name + '\n', 'ok')).catch((e) => log('ดาวน์โหลดไม่ได้: ' + (e.message || e) + '\n', 'err')); }
+function webOnly(isUpload) {
+  setCards(`<div class="help"><h3>${isUpload ? 'อัปโหลดลงบอร์ด' : 'ตรวจโค้ด'} ใช้ได้ในโปรแกรมบนเครื่อง</h3>
+  <p>ฉบับเว็บเขียนบล็อก/โค้ด C และทดลองใน <b>จำลอง 3D</b> ได้ครบ แต่การแปลงโค้ดและเขียนลงบอร์ดต้องใช้ Alternative IDE บน Windows</p>
+  <ol><li>กด <b>ดาวน์โหลดลงเครื่อง</b> จะได้ไฟล์ .zip (หรือ .ino)</li><li>เปิด Alternative IDE บนเครื่อง → ไฟล์ → เปิด… เลือกไฟล์ .ino ที่แตกออกมา</li><li>กด อัปโหลดลงบอร์ด</li></ol>
+  <p><button class="btn primary" id="web-dl">ดาวน์โหลดลงเครื่อง</button> <button class="btn" id="web-sim">ลองใน จำลอง 3D</button></p></div>`, '', '');
+  $('#web-dl').onclick = webDownload;
+  $('#web-sim').onclick = () => { if (!simOpen) toggleSim(); };
+}
+function handleResult(r, what) {
+  const text = stripAnsi((r.out || '') + '\n' + (r.err || ''));
+  if (r.code === 0) {
+    clearMarkers();
+    progress('done', 'โค้ดถูกต้อง');
+    const m = text.match(/Sketch uses (\d+) bytes \((\d+)%\)/);
+    const g = text.match(/Global variables use (\d+) bytes \((\d+)%\)/);
+    log(`\nตรวจโค้ดผ่าน ใช้เวลา ${(r.ms / 1000).toFixed(1)} วินาที\n`, 'ok');
+    const warn = window.ThaiErrors.parse(text).filter((e) => e.severity === 'warning');
+    let html = `<div class="ok-card"><h3>โค้ดถูกต้อง พร้อมอัปโหลด</h3><p>ไม่พบข้อผิดพลาด (${(r.ms / 1000).toFixed(1)} วินาที)</p>` +
+      (m ? `<p style="margin-top:8px">หน่วยความจำโปรแกรม ${(+m[1] / 1024).toFixed(1)} KB (${m[2]}%)</p><div class="meter"><i style="width:${Math.max(2, m[2])}%"></i></div>` : '') +
+      (g ? `<p style="margin-top:6px">RAM ${(+g[1] / 1024).toFixed(1)} KB (${g[2]}%)</p><div class="meter"><i style="width:${Math.max(2, g[2])}%"></i></div>` : '') + '</div>';
+    lastErrors = warn;
+    setCards(html + warn.map(cardHtml).join(''), 'good', warn.length ? `คำเตือน ${warn.length}` : 'ผ่าน');
+    bindCards(warn); setMarkers(warn); renderTabs();
+    return;
+  }
+  progress('err', 'พบจุดผิด');
+  let errs = window.ThaiErrors.parse(text);
+  if (!errs.length) errs = [{ severity: 'error', file: null, line: 0, title: 'ตรวจโค้ดไม่ผ่าน', explain: 'ดูข้อความต้นฉบับด้านล่าง', raw: text.trim().split('\n').slice(-8), tool: true }];
+  renderErrors(errs);
+}
+function renderErrors(errs) {
+  lastErrors = errs;
+  const n = errs.filter((e) => e.severity === 'error').length;
+  setCards(errs.map(cardHtml).join(''), 'bad', n ? `ผิด ${n} จุด` : '');
+  bindCards(errs);
+  setMarkers(errs);
+  renderTabs();
+  const first = errs.find((e) => e.line && sketch.files.some((f) => f.name === e.file));
+  if (first) jumpTo(first);
+}
+function cardHtml(e, i) {
+  const loc = e.line ? `<span class="card-loc">${esc(e.file || '')} · <b>บรรทัด ${e.line}</b></span>` : '';
+  return `<div class="card ${e.severity === 'warning' ? 'warn' : ''}" data-i="${i}">
+    <div class="card-top"><span class="card-badge">${e.severity === 'warning' ? 'คำเตือน' : 'ผิด'}</span>${loc}</div>
+    <h3>${esc(e.title)}</h3><p>${e.explain}</p>
+    <details ${e.known ? '' : 'open'}><summary>ข้อความต้นฉบับจากคอมไพเลอร์</summary><div class="raw">${esc((e.raw || []).join('\n').replace(/^.*?[\\/]([^\\/]+:\d+)/gm, '$1'))}</div></details>
+  </div>`;
+}
+function bindCards(errs) {
+  document.querySelectorAll('.card').forEach((c) => {
+    c.onclick = (ev) => { if (ev.target.closest('details')) return; const e = errs[+c.dataset.i]; if (e) jumpTo(e); };
+  });
+}
+function setCards(html, cls, count) {
+  sideTab('cards');
+  $('#cards').innerHTML = html;
+  const c = $('#err-count'); c.textContent = count || ''; c.className = 'count ' + (cls || '');
+}
+function showEmpty() {
+  lastErrors = [];
+  setCards(`<div class="empty"><div class="empty-icon">✓</div><p>กด <b>ตรวจโค้ด</b> เพื่อดูว่าโปรแกรมถูกต้องไหม<br>ถ้ามีจุดผิด จะแสดงคำอธิบายภาษาไทยที่นี่</p></div>`, '', '');
+}
+function jumpTo(e) {
+  if (!e.line) return;
+  const i = sketch.files.findIndex((f) => f.name === e.file);
+  if (i < 0) return;
+  if (blockMode()) { preview.revealLineInCenter(e.line); preview.setPosition({ lineNumber: e.line, column: e.col || 1 }); return; }
+  if (i !== active) showTab(i);
+  editor.revealLineInCenter(e.line);
+  editor.setPosition({ lineNumber: e.line, column: e.col || 1 });
+  editor.focus();
+}
+let decos = null;
+function clearMarkers() {
+  if (!sketch) return;
+  sketch.files.forEach((f) => monaco.editor.setModelMarkers(f.model, 'gcc', []));
+  if (decos) decos.clear();
+}
+function setMarkers(errs) {
+  clearMarkers();
+  for (const f of sketch.files) {
+    const mine = errs.filter((e) => e.file === f.name && e.line);
+    monaco.editor.setModelMarkers(f.model, 'gcc', mine.map((e) => {
+      const lineLen = f.model.getLineMaxColumn(Math.min(e.line, f.model.getLineCount()));
+      return { severity: e.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error, message: e.title + '\n' + e.explain.replace(/<[^>]+>/g, ''), startLineNumber: e.line, endLineNumber: e.line, startColumn: Math.min(e.col || 1, lineLen - 1) || 1, endColumn: lineLen };
+    }));
+  }
+}
+
+// ====================================================================== board ports
+function onPorts({ ports, uf2 }) {
+  boardPorts = ports || []; uf2Drive = uf2;
+  const pico = boardPorts.filter((p) => p.pico);
+  const b = $('#board');
+  let port = chosenPort && boardPorts.find((p) => p.address === chosenPort);
+  if (!port) port = pico[0];
+  if (port) {
+    b.className = 'board ok';
+    $('#board-text').textContent = (port.pico ? 'RAPTOR X4' : 'พอร์ต') + ' · ' + port.address;
+    $('#st-board').textContent = `Raspberry Pi Pico (RP2040) · ${port.address}`;
+  } else if (uf2) {
+    b.className = 'board boot';
+    $('#board-text').textContent = `โหมด BOOTSEL · ${uf2.replace('\\', '')}`;
+    $('#st-board').textContent = 'บอร์ดอยู่ในโหมด BOOTSEL (ไดรฟ์ RPI-RP2)';
+  } else {
+    b.className = 'board';
+    $('#board-text').textContent = 'ไม่พบบอร์ด';
+    $('#st-board').textContent = 'Raspberry Pi Pico (RP2040) · ยังไม่เสียบบอร์ด';
+  }
+}
+function choosePort() {
+  if (!boardPorts.length) return showBootselHelp();
+  const rows = boardPorts.map((p) => `<button class="mi" data-a="${esc(p.address)}"><span>${esc(p.address)}</span><span class="k">${p.pico ? 'RAPTOR X4 / Pico' : esc(p.label || '')}</span></button>`).join('');
+  modal('เลือกพอร์ตของบอร์ด', `<div>${rows}</div><p style="color:var(--dim);font-size:12.5px">บอร์ด RAPTOR X4 จะแสดงเป็น "RAPTOR X4 / Pico" (USB VID 2E8A)</p>`, [['ปิด', closeModal]]);
+  document.querySelectorAll('#modal-body .mi').forEach((b) => { b.onclick = () => { chosenPort = b.dataset.a; closeModal(); onPorts({ ports: boardPorts, uf2: uf2Drive }); }; });
+}
+function currentPort() {
+  const p = chosenPort && boardPorts.find((x) => x.address === chosenPort);
+  return p ? p.address : (boardPorts.find((x) => x.pico) || {}).address;
+}
+
+// ====================================================================== Serial Monitor (Web Serial)
+let serialPort = null, serialReader = null, serialClosing = false;
+function toggleSerial() {
+  if ($('#panel-serial').classList.contains('active') && !$('#bottom').classList.contains('min')) { showPanel('output'); return; }
+  showPanel('serial');
+  if (!serialPort) serialOpen(true);
+  $('#serial-in').focus();
+}
+function serialState(text, on) {
+  const s = $('#serial-state'); s.textContent = text; s.className = 'serial-state' + (on ? ' on' : '');
+  $('#btn-serial-connect').textContent = on ? 'ตัดการเชื่อมต่อ' : 'เชื่อมต่อ';
+}
+async function serialOpen(quiet) {
+  if (serialPort || busy) return;
+  const com = currentPort();
+  if (!com) { serialState('ไม่พบบอร์ด', false); if (!quiet) showBootselHelp(); return; }
+  try {
+    await window.ide.serialWant(com);
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: +$('#serial-baud').value });
+    serialPort = port;
+    serialState(`เชื่อมต่อ ${com} · ${$('#serial-baud').value}`, true);
+    readLoop(port);
+  } catch (e) {
+    serialPort = null;
+    const busyPort = /busy|denied|Failed to open/i.test(String(e));
+    serialState(busyPort ? 'พอร์ตถูกใช้อยู่' : 'เชื่อมต่อไม่ได้', false);
+    if (!quiet) appendSerial(`\n[เชื่อมต่อ ${com} ไม่ได้: ${busyPort ? 'มีโปรแกรมอื่นเปิดพอร์ตนี้อยู่' : e.message}]\n`);
+  }
+}
+async function readLoop(port) {
+  const dec = new TextDecoder();
+  while (port.readable && serialPort === port) {
+    serialReader = port.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await serialReader.read();
+        if (done) break;
+        appendSerial(dec.decode(value, { stream: true }));
+      }
+    } catch (e) { if (!serialClosing) appendSerial('\n[การเชื่อมต่อหลุด — บอร์ดถูกถอดหรือรีเซ็ต]\n'); break; }
+    finally { try { serialReader.releaseLock(); } catch (_) {} }
+  }
+  if (serialPort === port && !serialClosing) { try { await port.close(); } catch (_) {} serialPort = null; serialState('ยังไม่เชื่อมต่อ', false); }
+}
+async function serialClose() {
+  if (!serialPort) return;
+  serialClosing = true;
+  const p = serialPort;
+  try { if (serialReader) await serialReader.cancel(); } catch (_) {}
+  try { await p.close(); } catch (_) {}
+  serialPort = null; serialClosing = false;
+  serialState('ยังไม่เชื่อมต่อ', false);
+}
+let serialBuf = '';
+let lineBuf = '';
+function appendSerial(t) {
+  const el = $('#serial-out');
+  lineBuf += t;
+  let out = '', i;
+  while ((i = lineBuf.indexOf('\n')) >= 0) {
+    const line = lineBuf.slice(0, i + 1); lineBuf = lineBuf.slice(i + 1);
+    if (!(line[0] === '@' && Dash.feed(line.trim()))) out += line;
+  }
+  if (lineBuf && lineBuf[0] !== '@') { out += lineBuf; lineBuf = ''; }
+  if (!out) return;
+  serialBuf += out;
+  if (serialBuf.length > 200000) serialBuf = serialBuf.slice(-150000);
+  el.textContent = serialBuf;
+  if ($('#serial-autoscroll').checked) el.scrollTop = el.scrollHeight;
+}
+async function serialSend() {
+  const inp = $('#serial-in');
+  if (!serialPort || !serialPort.writable) { appendSerial('\n[ยังไม่ได้เชื่อมต่อ]\n'); return; }
+  const eol = $('#serial-eol').value.replace('\\r', '\r').replace('\\n', '\n');
+  const w = serialPort.writable.getWriter();
+  await w.write(new TextEncoder().encode(inp.value + eol));
+  w.releaseLock();
+  inp.value = '';
+}
+
+// ====================================================================== dialogs
+function modal(title, body, actions) {
+  $('#modal-title').textContent = title;
+  $('#modal-body').innerHTML = body;
+  const a = $('#modal-actions'); a.innerHTML = '';
+  actions.forEach(([label, fn, primary]) => { const b = document.createElement('button'); b.className = 'btn' + (primary ? ' primary' : ''); b.textContent = label; b.onclick = fn; a.appendChild(b); });
+  $('#modal').hidden = false;
+}
+function closeModal() { $('#modal').hidden = true; }
+function alertBox(title, html) { modal(title, `<p>${html}</p>`, [['ตกลง', closeModal, true]]); }
+function prompt(title, label, value) {
+  return new Promise((res) => {
+    modal(title, `<p>${label}</p><input type="text" id="prompt-in" value="${esc(value)}">`, [['ยกเลิก', () => { closeModal(); res(null); }], ['ตกลง', () => { const v = $('#prompt-in').value; closeModal(); res(v); }, true]]);
+    const i = $('#prompt-in'); i.focus(); i.select();
+    i.onkeydown = (e) => { if (e.key === 'Enter') { const v = i.value; closeModal(); res(v); } };
+  });
+}
+function showBootselHelp(beforeUpload) {
+  const html = `<div class="help"><h3>${beforeUpload ? 'ยังไม่พบบอร์ด' : 'ไม่พบบอร์ด / อัปโหลดไม่ได้'}</h3>
+  <ol>
+    <li>เสียบสาย USB-C ให้แน่น (สายต้องส่งข้อมูลได้ ไม่ใช่สายชาร์จอย่างเดียว)</li>
+    <li>ถ้ายังไม่เจอ: <b>กดปุ่ม BOOT ค้างไว้</b> แล้วกด <b>RESET</b> หนึ่งครั้ง จากนั้นปล่อย BOOT</li>
+    <li>จะมีไดรฟ์ชื่อ <b>RPI-RP2</b> ขึ้นมา และมุมขวาบนจะเป็น "โหมด BOOTSEL"</li>
+    <li>กด <b>อัปโหลดลงบอร์ด</b> อีกครั้ง โปรแกรมจะคัดลอกไฟล์ให้เอง</li>
+  </ol>
+  <p style="margin-top:8px;color:var(--muted);font-size:13px">หรือลากไฟล์ <code>.uf2</code> ไปวางในไดรฟ์ RPI-RP2 เอง ไฟล์อยู่ที่โฟลเดอร์ build หลังกดตรวจโค้ด</p></div>`;
+  if (beforeUpload) { log('ยังไม่พบบอร์ด: จะตรวจโค้ดก่อน แล้วลองหาไดรฟ์ RPI-RP2\n', 'info'); return; }
+  setCards(html, 'bad', 'ไม่พบบอร์ด');
+}
+function showKeys() {
+  const k = [['Ctrl+R', 'ตรวจโค้ด'], ['Ctrl+U', 'อัปโหลดลงบอร์ด'], ['Ctrl+S', 'บันทึก'], ['Ctrl+Shift+S', 'บันทึกเป็น'], ['Ctrl+O', 'เปิด'], ['Ctrl+N', 'สร้างใหม่'], ['Ctrl+F', 'ค้นหา'], ['Ctrl+H', 'ค้นหาและแทนที่'], ['Ctrl+/', 'คอมเมนต์'], ['Ctrl+Space', 'แสดงคำสั่งที่ใช้ได้'], ['Ctrl+Shift+M', 'Serial Monitor'], ['Ctrl+= / Ctrl+-', 'ขยาย/ย่อตัวอักษร']];
+  modal('ปุ่มลัด', '<table style="width:100%;border-collapse:collapse">' + k.map(([a, b]) => `<tr><td style="padding:4px 0"><span class="kbd">${a}</span></td><td>${b}</td></tr>`).join('') + '</table>', [['ปิด', closeModal, true]]);
+}
+function showCommands() {
+  const groups = {};
+  for (const [sig, doc, g] of window.RX4_COMMANDS) (groups[g] = groups[g] || []).push([sig, doc]);
+  const html = Object.entries(groups).map(([g, l]) => `<h3 style="color:var(--amber);font-size:14px;margin:14px 0 4px">${esc(g)}</h3>` + l.map(([s, d]) => `<div style="margin:3px 0"><code>${esc(s.replace(/^\S+\s+/, ''))}</code> ${esc(d)}</div>`).join('')).join('');
+  modal('รายการคำสั่ง RaptorX4', `<div style="max-height:60vh;overflow:auto;font-size:13px">${html}</div>`, [['ปิด', closeModal, true]]);
+}
+
+// ====================================================================== blocks mode
+function initBlocks() {
+  ws = Blockly.inject($('#blockly'), {
+    toolbox: window.RX4Blocks.TOOLBOX, theme: window.RX4Blocks.THEME, renderer: 'zelos',
+    media: 'vendor/blockly/media/', trashcan: true, sounds: false,
+    grid: { spacing: 24, length: 2, colour: '#262a31', snap: true },
+    zoom: { controls: true, wheel: true, startScale: 0.85, maxScale: 2, minScale: 0.4 },
+    move: { scrollbars: true, drag: true, wheel: false },
+  });
+  ws.addChangeListener(Blockly.Events.disableOrphans);
+  ws.addChangeListener((e) => { if (!e.isUiEvent && !regenLock) regen(); });
+  preview = monaco.editor.create($('#preview'), {
+    theme: 'alt-dark', readOnly: true, automaticLayout: true, minimap: { enabled: false }, fontSize: 13,
+    fontFamily: "'IBM Plex Mono', Consolas, 'IBM Plex Sans Thai', monospace", lineNumbers: 'on', scrollBeyondLastLine: false,
+    renderLineHighlight: 'none', glyphMargin: false, folding: false, padding: { top: 6 },
+  });
+  document.querySelectorAll('.mode-btn').forEach((b) => { b.onclick = () => switchMode(b.dataset.mode); });
+}
+function loadWorkspace(json) {
+  regenLock = true;
+  try { ws.clear(); Blockly.serialization.workspaces.load(JSON.parse(json), ws); }
+  catch (e) { log('อ่านไฟล์บล็อกไม่ได้: ' + e.message + '\n', 'err'); }
+  regenLock = false;
+  regen(true);
+  Blockly.svgResize(ws);
+  ws.zoomToFit();
+  if (ws.scale > 0.9) ws.setScale(0.9);
+}
+// บล็อกหมวด RAPTOR X4 ใช้ชุดคำสั่งจากตัวอย่าง 11: เพิ่ม/อัปเดตแท็บชุดคำสั่งให้เอง (เอาออกเมื่อเลิกใช้และยังไม่ได้แก้)
+function syncSPT(use) {
+  const T = window.RX4SPT; if (!T) return;
+  for (const [name, content] of Object.entries(T.files)) {
+    const i = sketch.files.findIndex((f) => f.name === name);
+    if (use && i < 0) {
+      const model = monaco.editor.createModel(content, lang(name));
+      model.onDidChangeContent(renderTabs);
+      sketch.files.push({ name, model, savedVer: -1, spt: true });
+      sketch.removed = sketch.removed.filter((r) => r !== name);
+    } else if (use && sketch.files[i].model.getValue() !== content) sketch.files[i].model.setValue(content);
+    else if (!use && i > 0 && sketch.files[i].model.getValue() === content) {
+      if (sketch.files[i].savedVer !== -1) sketch.removed.push(name);
+      sketch.files[i].model.dispose(); sketch.files.splice(i, 1);
+    }
+  }
+}
+function regen(initial) {
+  if (!blockMode()) return;
+  const code = window.RX4Blocks.generate(ws);
+  const m = sketch.files[0].model;
+  if (m.getValue() !== code) m.setValue(code);
+  syncSPT(window.RX4Blocks.generate.usesSPT);
+  const json = JSON.stringify(Blockly.serialization.workspaces.save(ws));
+  if (initial && sketch.savedBlocks !== undefined) sketch.savedBlocks = json;
+  sketch.blocks = json;
+  renderTabs();
+}
+function applyMode() {
+  const bm = blockMode();
+  $('#blockview').hidden = !bm || simOpen;
+  $('#editor').style.display = bm || simOpen ? 'none' : '';
+  $('#tabs').style.display = bm || simOpen ? 'none' : '';
+  $('#simview').hidden = !simOpen;
+  $('#btn-sim').classList.toggle('active', simOpen);
+  if (simApi) simApi.show(simOpen);
+  document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', (b.dataset.mode === 'blocks') === bm));
+  if (bm) setTimeout(() => Blockly.svgResize(ws), 0);
+}
+async function switchMode(to) {
+  if (!sketch || (to === 'blocks') === blockMode()) return;
+  if (to === 'code') {
+    const r = await window.ide.confirm({ message: 'เปลี่ยนไปเขียนเป็นโค้ด C?', detail: 'จะแก้โค้ดที่ได้จากบล็อกต่อได้ทันที แต่จะกลับไปแก้เป็นบล็อกไม่ได้อีก (ไฟล์บล็อกจะถูกลบเมื่อบันทึก)', buttons: ['เปลี่ยนเป็นโค้ด C', 'ยกเลิก'] });
+    if (r !== 0) return;
+    sketch.blocks = null;
+    applyMode(); showTab(0);
+    return;
+  }
+  const r = await window.ide.confirm({ message: 'โค้ด C แปลงเป็นบล็อกไม่ได้', detail: 'ต้องการสร้างโปรแกรมบล็อกใหม่ไหม? (โปรแกรมนี้ยังอยู่ เปิดได้จากเมนู ไฟล์)', buttons: ['สร้างโปรแกรมบล็อกใหม่', 'ยกเลิก'] });
+  if (r !== 0) return;
+  if (await askSaveFirst()) newSketch('blocks');
+}
+
+// ====================================================================== side panel: results / live values
+function sideTab(name) {
+  document.querySelectorAll('.stab').forEach((b) => b.classList.toggle('active', b.dataset.side === name));
+  $('#cards').hidden = name !== 'cards';
+  $('#dash').hidden = name !== 'dash';
+  if (name === 'dash' && !serialPort && !busy && !simOpen) serialOpen(true);
+}
+function initSide() {
+  document.querySelectorAll('.stab').forEach((b) => { b.onclick = () => sideTab(b.dataset.side); });
+  const up = Dash.mount($('#dash'), async (cmd) => {
+    if (simOpen && sim && (!serialPort || !serialPort.writable)) { sim.direct(cmd); return; }
+    if (!serialPort || !serialPort.writable) return;
+    const w = serialPort.writable.getWriter();
+    try { await w.write(new TextEncoder().encode(cmd + '\n')); } finally { w.releaseLock(); }
+  });
+  up.onclick = async () => {
+    const content = await (await fetch('dash/AltDash/AltDash.ino')).text();
+    upload({ name: 'AltDash', files: [{ name: 'AltDash.ino', content }] });
+  };
+}
+
+// ====================================================================== 3D simulator (phase 3)
+var simOpen = false, sim = null, simApi = null, simSerialShown = false;
+function whenSimView() {
+  return window.SimView ? Promise.resolve() : new Promise((r) => window.addEventListener('simview-ready', r, { once: true }));
+}
+async function toggleSim() {
+  if (simOpen) { simOpen = false; if (sim) sim.stop(); applyMode(); if (blockMode()) setTimeout(() => Blockly.svgResize(ws), 0); return; }
+  simOpen = true;
+  applyMode();
+  if (!sim) {
+    sim = window.RX4Sim.createSim({ field: 'track' });
+    // รวมบรรทัด serial แล้วแสดงทีละเฟรม (โปรแกรมที่พิมพ์ถี่ ๆ จะไม่ทำให้หน้าจอค้าง)
+    let simSerQ = [], simSerT = 0;
+    sim.on('serial', (line) => {
+      if (!simSerialShown && line[0] !== '@') { simSerialShown = true; showPanel('serial'); }
+      simSerQ.push(line);
+      if (simSerQ.length > 400) simSerQ.splice(0, simSerQ.length - 300);
+      if (!simSerT) simSerT = setTimeout(() => { simSerT = 0; const q = simSerQ; simSerQ = []; appendSerial(q.join('\n') + '\n'); }, 100);
+    });
+    await whenSimView();
+    simApi = window.SimView.mount($('#simview'), sim);
+    simApi.onRun = runSim;
+    simApi.show(true);
+  }
+}
+// รวมไฟล์ของโปรแกรม: ไฟล์ .ino หลักก่อน แล้วไฟล์อื่น (ตัด #include "ไฟล์ในโปรแกรม" ออก)
+function sketchSource() {
+  if (blockMode()) regen();
+  const local = new Set(sketch.files.map((f) => f.name));
+  const fix = (t) => t.replace(/^[ \t]*#[ \t]*include[ \t]*"([^"]+)".*$/gm, (m, f) => (local.has(f) ? '' : m));
+  const ordered = [...sketch.files.filter((f) => /\.h(pp)?$/i.test(f.name)), sketch.files[0], ...sketch.files.slice(1).filter((f) => !/\.h(pp)?$/i.test(f.name))];
+  return ordered.map((f) => fix(f.model.getValue())).join('\n');
+}
+async function runSim() {
+  if (!sketch || !sim) return;
+  simApi.message('');
+  simSerialShown = false;
+  const src = sketchSource();
+  const p = sim.run(src);
+  await new Promise((r) => setTimeout(r, 0));
+  const skipped = sim.S.skipped || [];
+  if (sim.S.status !== 'error' && skipped.length) simApi.message('คำสั่งเหล่านี้ไม่มีในตัวจำลอง จึงข้ามไป (บนบอร์ดจริงยังทำงาน): ' + skipped.join(', '), 'warn');
+  simApi.snapCam();
+  const r = await p;
+  if (r && r.error) simApi.message(r.error, 'error');
+}

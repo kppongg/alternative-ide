@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>Alternative IDE (เว็บ)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:search" content="Alternative IDE ฉบับเว็บ: เขียนโปรแกรมหุ่นยนต์บอร์ด RAPTOR X4 ด้วยบล็อกภาษาไทยหรือโค้ด C แล้วทดลองในสนามจำลอง 3 มิติ หน้าตาแบบโปรแกรมเขียนโค้ดสีเข้ม มีแถบบล็อกแบบ Scratch/Blockly ตัวอย่างโปรแกรม และหุ่นจำลองวิ่งบนสนาม 120 ซม.">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 22 20H2Z" fill="none" stroke="#F5A623" stroke-width="2.2" stroke-linejoin="round"/><path d="M8.5 15h7" stroke="#F5A623" stroke-width="2.2" stroke-linecap="round"/></svg>
+    <span class="brand-name">Alternative <b>IDE</b></span>
+  </div>
+  <nav class="menus" id="menus">
+    <div class="menu" data-menu="file"><button class="menu-btn">ไฟล์</button><div class="menu-pop" id="menu-file"></div></div>
+    <div class="menu" data-menu="edit"><button class="menu-btn">แก้ไข</button><div class="menu-pop" id="menu-edit"></div></div>
+    <div class="menu" data-menu="examples"><button class="menu-btn">ตัวอย่าง</button><div class="menu-pop" id="menu-examples"></div></div>
+    <div class="menu" data-menu="help"><button class="menu-btn">ช่วยเหลือ</button><div class="menu-pop" id="menu-help"></div></div>
+  </nav>
+  <div class="mode" id="mode" role="group" aria-label="โหมดเขียนโปรแกรม">
+    <button class="mode-btn" data-mode="blocks">บล็อก</button>
+    <button class="mode-btn" data-mode="code">โค้ด C</button>
+  </div>
+  <div class="actions">
+    <button class="btn" id="btn-sim" title="จำลองการทำงานของหุ่นใน 3 มิติ (F5)">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21 4 16.5v-9Z M4 7.5l8 4.5 8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      จำลอง 3D
+    </button>
+    <button class="btn" id="btn-compile" title="ตรวจโค้ด (Ctrl+R)">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      ตรวจโค้ด
+    </button>
+    <button class="btn primary" id="btn-upload" title="อัปโหลดลงบอร์ด (Ctrl+U)">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V6M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      อัปโหลดลงบอร์ด
+    </button>
+    <div class="board" id="board" title="สถานะบอร์ด">
+      <span class="dot"></span><span id="board-text">กำลังหาบอร์ด…</span>
+    </div>
+    <button class="btn ghost" id="btn-serial" title="Serial Monitor (Ctrl+Shift+M)">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 10l3 2-3 2M12 15h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Serial Monitor
+    </button>
+  </div>
+</header>
+
+<div class="progress" id="progress"><div class="bar" id="progress-bar"></div><span id="progress-text"></span></div>
+
+<main class="layout">
+  <section class="center">
+    <div class="tabs" id="tabs"></div>
+    <div class="editor" id="editor"></div>
+    <div class="blockview" id="blockview" hidden><div class="blockly" id="blockly"></div><div class="preview"><div class="preview-head">โค้ด C ที่ได้จากบล็อก <span>(อ่านอย่างเดียว)</span></div><div class="preview-ed" id="preview"></div></div></div>
+    <div class="simview" id="simview" hidden></div>
+    <div class="bottom" id="bottom">
+      <div class="bottom-head">
+        <button class="btab active" data-panel="output">ข้อความ</button>
+        <button class="btab" data-panel="serial">Serial Monitor</button>
+        <div class="spacer"></div>
+        <button class="icon-btn" id="btn-clear" title="ล้างข้อความ">ล้าง</button>
+        <button class="icon-btn" id="btn-bottom-toggle" title="ย่อ/ขยาย">▾</button>
+      </div>
+      <div class="panel active" id="panel-output"><pre id="log"></pre></div>
+      <div class="panel" id="panel-serial">
+        <pre id="serial-out"></pre>
+        <div class="serial-bar">
+          <span class="serial-state" id="serial-state">ยังไม่เชื่อมต่อ</span>
+          <input id="serial-in" placeholder="พิมพ์ข้อความแล้วกด Enter เพื่อส่งไปที่บอร์ด" autocomplete="off">
+          <select id="serial-eol" title="ตัวปิดท้ายบรรทัด">
+            <option value="\n">ขึ้นบรรทัด (LF)</option>
+            <option value="\r\n">CR+LF</option>
+            <option value="">ไม่มี</option>
+          </select>
+          <select id="serial-baud" title="ความเร็ว (baud)">
+            <option>9600</option><option>57600</option><option selected>115200</option><option>230400</option><option>921600</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="serial-autoscroll" checked> เลื่อนอัตโนมัติ</label>
+          <button class="btn small" id="btn-serial-connect">เชื่อมต่อ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <aside class="side" id="side">
+    <div class="side-head">
+      <button class="stab active" data-side="cards">ผลการตรวจ <span class="count" id="err-count"></span></button>
+      <button class="stab" data-side="dash">ค่าสด</button>
+    </div>
+    <div class="cards" id="cards">
+      <div class="empty" id="empty">
+        <div class="empty-icon">✓</div>
+        <p>กด <b>ตรวจโค้ด</b> เพื่อดูว่าโปรแกรมถูกต้องไหม<br>ถ้ามีจุดผิด จะแสดงคำอธิบายภาษาไทยที่นี่</p>
+      </div>
+    </div>
+    <div class="dash" id="dash" hidden></div>
+  </aside>
+</main>
+
+<footer class="status">
+  <span id="st-file">—</span>
+  <span id="st-pos">บรรทัด 1, ตัวที่ 1</span>
+  <span class="spacer"></span>
+  <span id="st-progress"></span>
+  <span id="st-board">Raspberry Pi Pico (RP2040) · RAPTOR X4</span>
+  <span id="st-ver"></span>
+</footer>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-box">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body"></div>
+    <div class="modal-actions" id="modal-actions"></div>
+  </div>
+</div>
+
+<script src="examples.js"></script>
+<script src="ide-web.js"></script>
+<script src="vendor/blockly/blockly_compressed.js"></script>
+<script src="vendor/blockly/blocks_compressed.js"></script>
+<script src="vendor/blockly/msg/th.js"></script>
+<script src="spt.js"></script>
+  <script src="blocks.js"></script>
+<script src="dash.js"></script>
+<script src="errors.js"></script>
+<script src="completions.js"></script>
+<script src="sim/fields.js"></script>
+<script src="sim/transpile.js"></script>
+<script src="sim/runtime.js"></script>
+<script type="module" src="sim/view.js"></script>
+<script src="vendor/vs/loader.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

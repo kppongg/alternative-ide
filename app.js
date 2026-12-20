@@ -848,9 +848,9 @@ function initBlocks() {
   });
   document.querySelectorAll('.mode-btn').forEach((b) => { b.onclick = () => switchMode(b.dataset.mode); });
 }
-function loadWorkspace(json) {
+function loadWorkspace(json, layout) {
   regenLock = true;
-  try { ws.clear(); Blockly.serialization.workspaces.load(JSON.parse(json), ws); }
+  try { ws.clear(); Blockly.serialization.workspaces.load(JSON.parse(json), ws); if (layout) window.RX4Blocks.layoutTops(ws); }
   catch (e) { log('อ่านไฟล์บล็อกไม่ได้: ' + e.message + '\n', 'err'); }
   regenLock = false;
   regen(true);
@@ -901,15 +901,25 @@ function applyMode() {
 async function switchMode(to) {
   if (!sketch || (to === 'blocks') === blockMode()) return;
   if (to === 'code') {
-    const r = await window.ide.confirm({ message: 'เปลี่ยนไปเขียนเป็นโค้ด C?', detail: 'จะแก้โค้ดที่ได้จากบล็อกต่อได้ทันที แต่จะกลับไปแก้เป็นบล็อกไม่ได้อีก (ไฟล์บล็อกจะถูกลบเมื่อบันทึก)', buttons: ['เปลี่ยนเป็นโค้ด C', 'ยกเลิก'] });
-    if (r !== 0) return;
     sketch.blocks = null;
     applyMode(); showTab(0);
+    log('เปลี่ยนเป็นโค้ด C แล้ว — กดสลับกลับเป็นบล็อกได้ทุกเมื่อ ค่าที่แก้ในโค้ดจะตามไปด้วย\n', 'ok');
     return;
   }
-  const r = await window.ide.confirm({ message: 'โค้ด C แปลงเป็นบล็อกไม่ได้', detail: 'ต้องการสร้างโปรแกรมบล็อกใหม่ไหม? (โปรแกรมนี้ยังอยู่ เปิดได้จากเมนู ไฟล์)', buttons: ['สร้างโปรแกรมบล็อกใหม่', 'ยกเลิก'] });
-  if (r !== 0) return;
-  if (await askSaveFirst()) newSketch('blocks');
+  // โค้ด C → บล็อก: แปลงคำสั่งที่รู้จักเป็นบล็อก ส่วนที่เหลือเก็บไว้ในบล็อก "โค้ด C"
+  let res;
+  try { res = window.RX4Blocks.fromC(sketch.files.map((f) => ({ name: f.name, text: f.model.getValue(), edited: isDirty(f) }))); }
+  catch (e) { log('แปลงโค้ดเป็นบล็อกไม่ได้: ' + (e.message || e) + '\n', 'err'); return; }
+  if (res.notes.length || res.raw) {
+    const detail = [res.raw ? `มี ${res.raw} คำสั่งที่ไม่มีบล็อกตรงกัน จะอยู่ในบล็อก "โค้ด C" (แก้ข้อความในบล็อกได้)` : '', ...res.notes].filter(Boolean).join('\n');
+    const r = await (window.__testConfirm || window.ide.confirm)({ message: 'สลับเป็นบล็อก?', detail, buttons: ['สลับเป็นบล็อก', 'ยกเลิก'] });
+    if (r !== 0) return;
+  }
+  const json = JSON.stringify(res.json);
+  sketch.blocks = json;
+  applyMode();
+  loadWorkspace(json, true);
+  log(`สลับเป็นบล็อกแล้ว: SET ${res.sets} ชุด${res.raw ? `, คำสั่งโค้ด C ${res.raw} บล็อก` : ''}${res.globals ? `, โค้ดระดับไฟล์ ${res.globals} บล็อก` : ''}\n`, 'ok');
 }
 
 // ====================================================================== side panel: results / live values

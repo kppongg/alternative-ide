@@ -164,6 +164,23 @@
       this.setTooltip('ทำคำสั่งทั้งหมดในบล็อก "ชุดคำสั่ง SET" ที่เลือก (รายการมาจากชุดที่สร้างไว้)');
     },
   };
+  // ---- บล็อก "โค้ด C": เก็บคำสั่งที่แปลงเป็นบล็อกไม่ได้ (แก้ข้อความได้ทีละบรรทัด)
+  const codeBlock = (top) => ({
+    init() {
+      if (top) { this.setColour('#3d4652'); this.setTooltip('โค้ด C ระดับไฟล์ (ตัวแปร/ฟังก์ชัน) ที่แปลงเป็นบล็อกไม่ได้ — ใส่ลงโค้ดตามนี้ทุกตัวอักษร'); }
+      else { this.setPreviousStatement(true); this.setNextStatement(true); this.setColour('#4a5563'); this.setTooltip('คำสั่งโค้ด C ที่แปลงเป็นบล็อกไม่ได้ — ใส่ลงโค้ดตามนี้ทุกตัวอักษร'); }
+      this.rows_(['']);
+    },
+    rows_(lines) {
+      while (this.inputList.length) this.removeInput(this.inputList[0].name);
+      lines.forEach((l, i) => this.appendDummyInput('L' + i).appendField(i ? '' : (top ? 'โค้ด C (ไฟล์)' : 'โค้ด C')).appendField(new B.FieldTextInput(l), 'T' + i));
+    },
+    lines_() { return this.inputList.map((inp, i) => this.getFieldValue('T' + i)).filter((x) => x != null); },
+    saveExtraState() { return { lines: this.lines_() }; },
+    loadExtraState(s) { this.rows_(s && s.lines && s.lines.length ? s.lines : ['']); },
+  });
+  B.Blocks.rx_code = codeBlock(false);
+  B.Blocks.rx_cglobal = codeBlock(true);
   ['rx_setup', 'rx_loop', 'rx4_run', 'rx4_setdef'].forEach((t) => {
     const b = B.Blocks[t]; const init = b.init;
     b.init = function () { init.call(this); this.hat = 'cap'; };
@@ -192,6 +209,7 @@
     this.uses = new Set();
     this.funcs = [];
     this.setCalls = new Set();
+    this.rawTop = [];
   };
   G.scrub_ = function (block, code, thisOnly) {
     const next = block.nextConnection && block.nextConnection.targetBlock();
@@ -244,7 +262,8 @@
   F.rx_m_reset = () => { G.uses.add('mission'); return 'CalReset();\nResetAngle_Z();\n'; };
   // ---- RAPTOR X4 (SPTx4)
   const R4 = (fn) => (b) => { G.uses.add('spt'); return fn(b); };
-  F.rx4_run = () => null; F.rx4_setdef = () => null;
+  F.rx4_run = () => null; F.rx4_setdef = () => null; F.rx_cglobal = () => null;
+  F.rx_code = (b) => b.lines_().join('\n') + '\n';
   F.rx4_setcall = R4((b) => { const n = String(Math.max(1, Math.round(+b.getFieldValue('N') || 1))); G.setCalls.add(n); return `SET${n}();\n`; });
   ['rx4_cfg_main', 'rx4_cfg_turn', 'rx4_cfg_box', 'rx4_cfg_servo'].forEach((t) => { F[t] = () => null; });
   F.rx4_st = R4(() => 'ST();\n');
@@ -357,6 +376,7 @@
   F.procedures_ifreturn = (b) => `if (${v(b, 'CONDITION', O.NONE, 'false')}) {\n  return${b.hasReturnValue_ ? ' ' + v(b, 'VALUE') : ''};\n}\n`;
 
   // ================================================================= whole program
+  const isFn = (t) => /^[^;{=]*\([^;{]*\)\s*(const\s*)?\{/.test(t.replace(/^(\s*\/\/[^\n]*\n)+/, '').trim());
   function generate(ws) {
     G.init(ws);
     const tops = ws.getTopBlocks(true);
@@ -368,6 +388,7 @@
       if (CFG[t.type]) { if (!cfgVals[t.type]) cfgVals[t.type] = t; continue; }
       if (t.type === 'rx4_run') { hasRun = true; run += G.statementToCode(t, 'DO'); }
       else if (t.type === 'rx4_setdef') { G.uses.add('spt'); const n = String(Math.max(1, Math.round(+t.getFieldValue('N') || 1))); if (!(n in sets)) { const note = String(t.getFieldValue('NOTE') || '').replace(/[\r\n]+/g, ' ').trim(); sets[n] = (note ? `  // ${note}\n` : '') + G.statementToCode(t, 'DO'); } }
+      else if (t.type === 'rx_cglobal') G.rawTop.push(t.lines_().join('\n'));
       else if (t.type === 'rx_setup') setup += G.statementToCode(t, 'DO');
       else if (t.type === 'rx_loop') loop += G.statementToCode(t, 'DO');
       else if (t.type.startsWith('procedures_def')) G.blockToCode(t);
@@ -384,6 +405,7 @@
     out += '\n';
     if (mission) out += '// ท่าเซอร์โวที่คำสั่งภารกิจเรียกใช้ (ปลั๊ก S1 = หน้า, S2 = หลัง)\nvoid WF() { servo(1, 110); }\nvoid WB() { servo(2, 165); }\nvoid DF() { servo(1, 33); delay(120); servo(1, 110); }\nvoid DB() { servo(2, 74); delay(100); servo(2, 165); }\n\n';
     if (vars.length) out += vars.map((n) => `float ${n} = 0;`).join('\n') + '\n\n';
+    for (const t of G.rawTop) if (!isFn(t)) out += `${t}\n`;
     if (G.uses.has('follow')) out += 'void lineFollow(int spd, float kp) {\n  float turn = linePosition() / 100.0 * kp;\n  fd2(spd + turn, spd - turn);\n}\n\n';
     for (const f of G.funcs) out += `${f.sig};\n`;
     if (G.funcs.length) out += '\n';
@@ -393,6 +415,7 @@
     if (gyro && !mission) out += '  gyroBegin();\n';
     out += setup + '}\n\nvoid loop() {\n' + loop + '}\n';
     for (const f of G.funcs) out += `\n${f.sig} {\n${f.body}}\n`;
+    for (const t of G.rawTop) if (isFn(t)) out += `\n${t}\n`;
     return out;
   }
 
@@ -415,6 +438,7 @@
     let globals = '';
     if (vars.length) globals += '\n' + vars.map((n) => `float ${n} = 0;`).join('\n') + '\n';
     if (G.uses.has('follow')) globals += '\nvoid lineFollow(int spd, float kp) {\n  float turn = linePosition() / 100.0 * kp;\n  fd2(spd + turn, spd - turn);\n}\n';
+    for (const t of G.rawTop) if (!isFn(t)) globals += `${t}\n`;
     for (const f of G.funcs) globals += `${f.sig};\n`;
     if (globals) globals += '\n';
     let funcs = '';
@@ -426,6 +450,7 @@
     xrun += '\nvoid END() {\n}\n';
     generate.extraFiles = { 'xRUN.ino': xrun };
     for (const f of G.funcs) funcs += `\n${f.sig} {\n${f.body}}\n`;
+    for (const t of G.rawTop) if (isFn(t)) funcs += `\n${t}\n`;
     return T.main.replace('/*@GLOBALS@*/', globals).replace('/*@CFG@*/', cfg).replace('/*@SETUP@*/', setup)
       .replace('/*@RUN@*/', run).replace('/*@LOOP@*/', loop).replace('/*@FUNCS@*/', funcs);
   }
@@ -481,7 +506,201 @@
     fontStyle: { family: "'IBM Plex Sans Thai', sans-serif", weight: '500', size: 12 },
   });
 
-  window.RX4Blocks = { generate, TOOLBOX, START, THEME };
+  // ================================================================= โค้ด C → บล็อก (สลับจากโหมดโค้ด C กลับมาเป็นบล็อก)
+  // คำสั่งที่ตรงกับบล็อกจะกลายเป็นบล็อกนั้น ส่วนที่แปลงไม่ได้เก็บไว้ในบล็อก "โค้ด C" ตามเดิมทุกตัวอักษร
+  const NUMRE = '(-?(?:\\d+\\.?\\d*|\\.\\d+))';
+  let MATCHERS = null;
+  function buildMatchers() {
+    const ws = new B.Workspace(); G.init(ws);
+    const out = [];
+    const types = [];
+    (function walk(items) { for (const it of items) { if (it.contents) walk(it.contents); else if (it.kind === 'block' && !types.includes(it.type)) types.push(it.type); } })(TOOLBOX.contents);
+    for (const type of types) {
+      if (/^(rx_setup|rx_loop|rx4_run|rx4_setdef|rx4_setcall|rx_code|rx_cglobal)$/.test(type) || type.startsWith('procedures') || type.startsWith('controls_') || /^rx4_cfg/.test(type)) continue;
+      let b; try { b = ws.newBlock(type); } catch (e) { continue; }
+      if (!b.previousConnection) { b.dispose(); continue; }
+      const nums = [], drops = []; let ok = true;
+      for (const inp of b.inputList) {
+        if (inp.connection && inp.type === B.inputs.inputTypes.VALUE) { const sh = ws.newBlock('math_number'); inp.connection.connect(sh.outputConnection); nums.push([inp.name, sh]); }
+        else if (inp.connection) ok = false;
+        for (const f of inp.fieldRow) if (f.name && f instanceof B.FieldDropdown) drops.push([f.name, f.getOptions(false).map((o) => o[1])]);
+        else if (f.name && !(f instanceof B.FieldLabel)) ok = false;
+      }
+      if (!ok) { b.dispose(); continue; }
+      let combos = [{}];
+      for (const [name, vals] of drops) { const nx = []; for (const c of combos) for (const v2 of vals) nx.push({ ...c, [name]: v2 }); combos = nx; if (combos.length > 400) break; }
+      for (const c of combos) {
+        for (const [k, v2] of Object.entries(c)) b.setFieldValue(v2, k);
+        nums.forEach(([, sh], i) => sh.setFieldValue(910001 + i * 7, 'NUM'));
+        let code; try { G.init(ws); code = G.blockToCode(b, true); } catch (e) { continue; }
+        if (typeof code !== 'string' || !code.trim() || code.trim().split('\n').length !== 1) continue;
+        let re = code.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*').replace(/,\\s\*/g, '\\s*,\\s*').replace(/\\\(/g, '\\s*\\(');
+        const order = [];
+        nums.forEach(([name], i) => { const s = String(910001 + i * 7); const at = re.indexOf(s); if (at >= 0) { order.push([at, name]); } });
+        order.sort((x, y) => x[0] - y[0]);
+        nums.forEach(([, ], i) => { re = re.replace(String(910001 + i * 7), NUMRE); });
+        // อาร์กิวเมนต์ตัวท้ายที่ไม่ใส่ = 0 (เช่น FTurn(1, 'r') กับ FTurn(1, 'r', 0))
+        let alt = null;
+        if (order.length) { const last = '\\s*,\\s*' + NUMRE; if (re.includes(last + '\\)')) alt = re.replace(last + '\\)', '\\)'); }
+        out.push({ type, fields: c, inputs: order.map((o) => o[1]), re: new RegExp('^' + re + '$'), alt: alt && new RegExp('^' + alt + '$'), rx4: type.startsWith('rx4_') });
+      }
+      b.dispose();
+    }
+    ws.dispose();
+    return out;
+  }
+  // แยกข้อความเป็นชิ้นระดับบนสุด: คำสั่งที่จบด้วย ; / บล็อก {...} (รวม else) / บรรทัด # / คอมเมนต์ที่อยู่เดี่ยว
+  function splitTop(src) {
+    const items = []; let i = 0, start = 0, depth = 0, paren = 0; const n = src.length;
+    const push = (end) => { const t = src.slice(start, end).trim(); if (t) items.push(t); start = end; };
+    const onlyCmt = (s) => !s.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').trim();
+    while (i < n) {
+      const c = src[i], d = src[i + 1];
+      if (c === '/' && d === '/') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; if (depth === 0 && paren === 0 && onlyCmt(src.slice(start, i))) { i = end; push(end); continue; } i = end; continue; }
+      if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); const lone = depth === 0 && paren === 0 && onlyCmt(src.slice(start, i)); i = e < 0 ? n : e + 2; if (lone) push(i); continue; }
+      if (c === '"' || c === "'") { i++; while (i < n && src[i] !== c) { if (src[i] === '\\') i++; i++; } i++; continue; }
+      if (c === '#' && depth === 0 && onlyCmt(src.slice(start, i))) { push(i); let e = i; do { e = src.indexOf('\n', e + 1); } while (e > 0 && src[e - 1] === '\\'); i = e < 0 ? n : e; push(i); continue; }
+      if (c === '(') paren++; else if (c === ')') paren--;
+      else if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth === 0 && paren === 0) { i++; const rest = src.slice(i); const m = /^\s*(else\b|while\s*\(|;)/.exec(rest); if (m && m[1] !== ';') { i += m[0].length - (m[1].startsWith('while') ? m[1].length : 0); if (m[1].startsWith('while')) { const e = src.indexOf(';', i); i = e < 0 ? n : e + 1; push(i); } continue; } if (m) i += m[0].length; push(i); continue; } }
+      else if (c === ';' && depth === 0 && paren === 0) { i++; push(i); continue; }
+      i++;
+    }
+    push(n);
+    return items;
+  }
+  const bodyOf = (fn) => { const a = fn.indexOf('{'), b = fn.lastIndexOf('}'); return a < 0 || b < a ? '' : fn.slice(a + 1, b); };
+  const dedent = (s) => { const ls = s.replace(/\t/g, '  ').split('\n'); while (ls.length && !ls[0].trim()) ls.shift(); while (ls.length && !ls[ls.length - 1].trim()) ls.pop(); const ind = Math.min(...ls.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length)); return ls.map((l) => l.slice(Number.isFinite(ind) ? ind : 0)); };
+  const norm = (s) => s.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').replace(/\s*([(),;{}=<>+\-*/])\s*/g, '$1').trim();
+  const rawBlock = (text) => ({ type: 'rx_code', extraState: { lines: dedent(text) } });
+  // คำสั่งในตัวฟังก์ชัน → รายการบล็อก
+  function stmtsToBlocks(body, preferRx4) {
+    if (!MATCHERS) MATCHERS = buildMatchers();
+    const list = MATCHERS.slice().sort((a, b) => (b.rx4 === preferRx4) - (a.rx4 === preferRx4));
+    const out = [];
+    for (const st of splitTop(body)) {
+      const one = st.replace(/\s+/g, ' ').trim();
+      let m = /^SET(\d+)\s*\(\s*\)\s*;$/.exec(one);
+      if (m) { out.push({ type: 'rx4_setcall', fields: { N: m[1] } }); continue; }
+      let hit = null;
+      if (!one.startsWith('//')) for (const mt of list) {
+        let r = mt.re.exec(one), vals;
+        if (r) vals = r.slice(1); else if (mt.alt && (r = mt.alt.exec(one))) vals = [...r.slice(1), '0'];
+        if (!r) continue;
+        const inputs = {}; mt.inputs.forEach((name, k) => { inputs[name] = { shadow: { type: 'math_number', fields: { NUM: Number(vals[k]) } } }; });
+        hit = { type: mt.type, fields: { ...mt.fields }, ...(mt.inputs.length ? { inputs } : {}) }; break;
+      }
+      if (hit) { out.push(hit); continue; }
+      const prev = out[out.length - 1];
+      if (prev && prev.type === 'rx_code' && one.startsWith('//') && prev.extraState.lines.every((l) => l.trim().startsWith('//'))) prev.extraState.lines.push(...dedent(st));
+      else out.push(rawBlock(st));
+    }
+    return out;
+  }
+  const chainOf = (arr) => arr.reduceRight((next, b) => (next ? { ...b, next: { block: next } } : b), null);
+  const withDo = (blk, arr, name = 'DO') => (arr.length ? { ...blk, inputs: { ...(blk.inputs || {}), [name]: { block: chainOf(arr) } } } : blk);
+  const CFGNAMES = new Map(); for (const [type, items] of Object.entries(CFG)) for (const [name] of items) CFGNAMES.set(name, type);
+  // "#define X 5", "int A = 1, B = 2;" (ไม่สนคอมเมนต์ท้ายบรรทัด) → [[ชื่อ, ค่า]]
+  function cfgPairs(line) {
+    const s = line.replace(/\/\/.*$|\/\*.*?\*\//g, '').trim(); let m;
+    if ((m = /^#define\s+(\w+)\s+(-?[\d.]+)$/.exec(s))) return [[m[1], Number(m[2])]];
+    if ((m = /^(?:const\s+)?(?:int|float|long|double)\s+(.+);$/.exec(s))) { const out = []; for (const p of m[1].split(',')) { const q = /^\s*(\w+)\s*=\s*(-?[\d.]+)\s*$/.exec(p); if (!q) return []; out.push([q[1], Number(q[2])]); } return out; }
+    return [];
+  }
+  const isCfgItem = (it) => { const ps = cfgPairs(it.replace(/^(\s*\/\/[^\n]*\n)+/, '').replace(/\n/g, ' ')); return ps.length > 0 && ps.every(([nm]) => CFGNAMES.has(nm)); };
+  // files: [{name, text}] (ไฟล์แรก = ไฟล์หลัก)  คืน { json, notes:[ข้อความเตือน] }
+  function fromC(files) {
+    const T = window.RX4SPT, notes = [];
+    const main = files[0].text.replace(/\r\n/g, '\n');
+    const all = files.map((f) => f.text.replace(/\r\n/g, '\n'));
+    const spt = !!T && (/\bvoid\s+RUN\s*\(/.test(all.join('\n')) || /RaptorX4_OPT\.h/.test(main));
+    const top = [], globals = [], sets = [], cfgVals = {}, vars = [];
+    let setup = [], loop = [], run = null;
+    // ค่าปรับจูนจากทุกไฟล์
+    for (const txt of all) for (const line of txt.split('\n')) for (const [name, val] of cfgPairs(line)) if (CFGNAMES.has(name) && Number.isFinite(val)) (cfgVals[CFGNAMES.get(name)] = cfgVals[CFGNAMES.get(name)] || {})[name] = val;
+    const tmplItems = spt ? splitTop(T.main.replace(/\/\*@(GLOBALS|CFG|FUNCS)@\*\//g, '')) : [];
+    const tmplSet = new Set(tmplItems.map(norm));
+    const markRe = (marker) => { const it = tmplItems.find((x) => x.includes(`/*@${marker}@*/`)); if (!it) return null; const [a, b] = it.split(`/*@${marker}@*/`).map(norm); return [a, b]; };
+    const grab = (item, marker) => { const p = markRe(marker); if (!p) return null; const n = norm(item); if (!n.startsWith(p[0]) || !n.endsWith(p[1])) return null; // ตำแหน่งจริงในข้อความเดิม
+      const raw = item; const body = bodyOf(raw); const tb = bodyOf(tmplItems.find((x) => x.includes(`/*@${marker}@*/`))); const [ta, tz] = tb.split(`/*@${marker}@*/`);
+      // หาเนื้อหาระหว่างส่วนหัว/ท้ายของแม่แบบ โดยเทียบทีละชิ้นคำสั่ง
+      const bi = splitTop(body), ai = splitTop(ta).map(norm), zi = splitTop(tz).map(norm);
+      let s = 0; while (s < ai.length && s < bi.length && norm(bi[s]) === ai[s]) s++;
+      let e = bi.length; let z = zi.length; while (z > 0 && e > s && norm(bi[e - 1]) === zi[z - 1]) { e--; z--; }
+      if (s !== ai.length || z !== 0) return null;
+      return bi.slice(s, e).join('\n'); };
+    const fileItems = files.map((f, k) => ({ name: f.name, items: splitTop(all[k]) }));
+    for (const { name, items } of fileItems) {
+      const isMain = name === files[0].name, isX = /^xrun\.ino$/i.test(name);
+      if (!isMain && !isX) continue;
+      for (const it of items) {
+        const one = norm(it);
+        if (!one) continue;
+        if (/^\/\//.test(it) && !/\n/.test(it.trim()) && (/สร้างจากบล็อก|ชุดคำสั่ง RAPTOR X4|แท็บนี้สร้างจากบล็อก|เรียกใช้จากบล็อก|แก้ที่บล็อก/.test(it))) continue;
+        let m;
+        if ((m = /^void\s+SET(\d+)\s*\(\s*\)\s*\{/.exec(it.replace(/^(\s*\/\/[^\n]*\n)+/, '').trim()))) {
+          let body = bodyOf(it), note = '';
+          const lines = dedent(body); if (lines.length && /^\/\/\s*/.test(lines[0]) && !/^\/\/\s*ยังไม่มีคำสั่ง/.test(lines[0])) { note = lines[0].replace(/^\/\/\s*/, ''); lines.shift(); }
+          body = lines.filter((l) => !/^\/\/\s*ยังไม่มีคำสั่ง/.test(l.trim())).join('\n');
+          sets.push({ n: +m[1], note, blocks: stmtsToBlocks(body, true) }); continue;
+        }
+        if (/^void\s+END\s*\(\s*\)\s*\{\s*\}$/.test(one)) continue;
+        if (/^void\s+SET\d+\s*\(\s*\)\s*;$/.test(one)) continue;
+        if (isCfgItem(it)) continue;
+        if (/^\/\*[\s\S]*\*\/$/.test(it.trim()) || it.trim().split('\n').every((l) => l.trim().startsWith('//'))) continue;
+        if (spt && tmplSet.has(one)) continue;
+        if (/^(?:\/\/[^\n]*\n\s*)*void\s+RUN\s*\(\s*\)\s*\{/.test(it)) { const g = spt ? grab(it, 'RUN') : null; run = stmtsToBlocks(g != null ? g : bodyOf(it), true); continue; }
+        if (/^(?:\/\/[^\n]*\n\s*)*void\s+setup\s*\(\s*\)\s*\{/.test(it)) {
+          let g = spt ? grab(it, 'SETUP') : null;
+          if (g == null && spt) { notes.push('ฟังก์ชัน setup() ถูกแก้จากแม่แบบ: ใช้ของแม่แบบแทน'); continue; }
+          if (g == null) g = splitTop(bodyOf(it)).filter((s) => !/^(Serial\.begin\(115200\)|raptorBegin\(\)|BeginEASY32\(\)|gyroBegin\(\))\s*;$/.test(norm(s))).join('\n');
+          setup = stmtsToBlocks(g, spt); continue;
+        }
+        if (/^(?:\/\/[^\n]*\n\s*)*void\s+loop\s*\(\s*\)\s*\{/.test(it)) {
+          let g = spt ? grab(it, 'LOOP') : bodyOf(it);
+          if (g == null) { notes.push('ฟังก์ชัน loop() ถูกแก้จากแม่แบบ: ใช้ของแม่แบบแทน'); continue; }
+          loop = stmtsToBlocks(g, spt); continue;
+        }
+        if (!spt && /^#include\s*<RaptorX4(_Mission|_Gyro)?\.h>$/.test(one)) continue;
+        if (!spt && /^void (WF|WB|DF|DB)\(\)\{servo\(\d,\d+\);(delay\(\d+\);servo\(\d,\d+\);)?\}$/.test(one)) continue;
+        if (/^void lineFollow\(int spd,float kp\)\{/.test(one)) continue;
+        if ((m = /^float\s+([\p{L}\p{M}\p{N}_]+)\s*=\s*0\s*;$/u.exec(one)) && !CFGNAMES.has(m[1])) { vars.push(m[1]); continue; }
+        if (/^(void|float|int)\s+\w+\s*\([^)]*\)\s*;$/.test(one)) continue;     // ต้นแบบฟังก์ชัน (Arduino สร้างให้เอง)
+        globals.push(it);
+      }
+    }
+    // แท็บย่อยที่ถูกแก้ (จะถูกแทนด้วยชุดคำสั่งมาตรฐานเมื่อใช้บล็อก)
+    if (spt) for (const f of files.slice(1)) { if (/^xrun\.ino$/i.test(f.name) || !(f.name in T.files) || f.edited === false) continue; const strip = (s) => norm(s.replace(/^#define\s+\w*(Box\d|Begin[FB]|wait[FB]|Drop[FB])\b.*$/gm, '').replace(/\/\/[^\n]*/g, '')); if (strip(f.text) !== strip(T.files[f.name])) notes.push(`แท็บ ${f.name} ถูกแก้: โหมดบล็อกจะใช้ชุดคำสั่งมาตรฐานแทน (ส่วนที่แก้ไม่ถูกนำมา)`); }
+    // วางบล็อก: คอลัมน์ซ้าย = ภารกิจ/setup/loop/SET  คอลัมน์ขวา = ตั้งค่า + โค้ด C อื่น ๆ
+    let y = 40; const L = [], R = [];
+    const ids = new Map(); vars.forEach((v2, k) => ids.set(v2, 'v' + k));
+    if (run || spt) L.push(withDo({ type: 'rx4_run' }, run || []));
+    if (setup.length || !spt) L.push(withDo({ type: 'rx_setup' }, setup));
+    if (loop.length || !spt) L.push(withDo({ type: 'rx_loop' }, loop));
+    sets.sort((a, b) => a.n - b.n).forEach((s) => L.push(withDo({ type: 'rx4_setdef', fields: { N: s.n, NOTE: s.note } }, s.blocks)));
+    if (spt) for (const type of Object.keys(CFG)) { const f = cfgVals[type] || {}; R.push({ type, ...(Object.keys(f).length ? { fields: f } : {}) }); }
+    globals.forEach((g) => R.push({ type: 'rx_cglobal', extraState: { lines: dedent(g) } }));
+    // ลำดับ: SET ก่อน (ให้ดรอปดาวน์ "ทำชุดคำสั่ง" มีรายการ) แล้วค่อยตำแหน่งจัดหลังโหลด
+    const blocks = [...L.filter((b) => b.type === 'rx4_setdef'), ...L.filter((b) => b.type !== 'rx4_setdef'), ...R].map((b, k) => ({ ...b, x: R.includes(b) ? 700 : 40, y: y + k * 10 }));
+    const json = { blocks: { languageVersion: 0, blocks } };
+    if (vars.length) json.variables = vars.map((v2) => ({ name: v2, id: ids.get(v2) }));
+    const cnt = (arr) => arr.reduce((s, b) => { let c = 0; for (let x = b.inputs && b.inputs.DO && b.inputs.DO.block; x; x = x.next && x.next.block) c += x.type === 'rx_code' ? 0 : 1; return s + c; }, 0);
+    let raw = 0; (function walk(b) { if (!b) return; if (b.type === 'rx_code' && !b.extraState.lines.every((l) => l.trim().startsWith('//'))) raw++; if (b.inputs) for (const i of Object.values(b.inputs)) walk(i.block); if (b.next) walk(b.next.block); })({ inputs: Object.fromEntries(blocks.map((b, k) => [k, { block: b }])) });
+    return { json, notes, raw, globals: globals.length, spt, sets: sets.length, total: cnt(L) };
+  }
+  // จัดตำแหน่งบล็อกบนสุดหลังโหลด (สูงจริงตามเนื้อหา)
+  function layoutTops(ws) {
+    let yl = 40, yr = 40;
+    const tops = ws.getTopBlocks(false);
+    const left = tops.filter((b) => !/^rx4_cfg|^rx_cglobal$/.test(b.type)), right = tops.filter((b) => /^rx4_cfg|^rx_cglobal$/.test(b.type));
+    const rank = (b) => ({ rx4_run: 0, rx_setup: 1, rx_loop: 2, rx4_setdef: 3 }[b.type] ?? 4);
+    left.sort((a, b) => rank(a) - rank(b) || (a.getFieldValue && b.getFieldValue && a.type === 'rx4_setdef' && b.type === 'rx4_setdef' ? a.getFieldValue('N') - b.getFieldValue('N') : 0));
+    const lw = Math.max(380, ...left.map((b) => b.getHeightWidth().width));
+    for (const b of left) { b.moveTo(new B.utils.Coordinate(40, yl)); yl += b.getHeightWidth().height + 40; }
+    for (const b of right) { b.moveTo(new B.utils.Coordinate(40 + lw + 80, yr)); yr += b.getHeightWidth().height + 40; }
+  }
+
+  window.RX4Blocks = { generate, TOOLBOX, START, THEME, fromC, layoutTops };
 })();
 
 // ---- ตัวอย่างโปรแกรมบล็อก

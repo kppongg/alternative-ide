@@ -95,9 +95,12 @@
   // บล็อก (สำหรับใส่ใน "ชุดคำสั่ง SET")
   function toBlocks(text) {
     const p = plan(text), n = (v) => ({ shadow: { type: 'math_number', fields: { NUM: v } } }), out = [];
-    for (const L of p.legs) for (const c of L.cmds) {
+    for (const L of p.legs) {
+      out.push({ type: 'rx_code', extraState: { lines: [`//////////  ${L.from}-${L.to}  //////////`] }, fields: { T0: `//////////  ${L.from}-${L.to}  //////////` } });
+      for (const c of L.cmds) {
       if (c.fn === 'FTurn' || c.fn === 'BTurn') out.push({ type: 'rx4_box_turn', fields: { M: c.fn, N: String(c.args[0]), A: c.args[1] }, inputs: { PLUS: n(c.args[2]) } });
       else out.push({ type: 'rx4_ffd', fields: { D: c.fn, DROP: '0' }, inputs: { ENC: n(c.args[0]), PLUS: n(c.args[1]) } });
+      }
     }
     return out;
   }

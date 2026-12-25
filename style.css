@@ -52,6 +52,8 @@ body { display: grid; grid-template-rows: 52px 3px 1fr 26px; }
 .btn.small { height: 30px; padding: 0 12px; }
 .btn.active { border-color: var(--amber); color: var(--amber); }
 .board { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 18px; background: #1f2329; border: 1px solid var(--line); font-size: 13px; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.board-sel { height: 36px; padding: 0 10px; border-radius: 8px; background: #1f2329; border: 1px solid var(--line); color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.board-sel:hover, .board-sel:focus-visible { border-color: var(--amber); outline: none; }
 .board .dot { width: 8px; height: 8px; border-radius: 50%; background: #555c66; }
 .board.ok { color: var(--text); border-color: #2c5a45; }
 .board.ok .dot { background: var(--green); box-shadow: 0 0 0 3px rgba(62,207,142,.18); }
@@ -278,7 +280,7 @@ body.dragging iframe, body.dragging canvas { pointer-events: none; }
 @media (max-width: 1400px) { .topbar { gap: 12px; } .brand-name { display: none; } .actions { gap: 8px; } .actions .btn { padding: 0 12px; } #board-text { max-width: 110px; overflow: hidden; text-overflow: ellipsis; } }
 @media (max-width: 1200px) { .actions .btn:not(.primary) { font-size: 0; gap: 0; padding: 0 10px; } .actions .btn svg { width: 20px; height: 20px; } #board-text { display: none; } .board { padding: 0 10px; } }
 /* ---------- โทรศัพท์ / ไอแพด ---------- */
-html.mobile #btn-upload, html.mobile #btn-compile, html.mobile #board, html.mobile #btn-serial, html.mobile .btab[data-panel="serial"] { display: none; }
+html.mobile #btn-upload, html.mobile #btn-compile, html.mobile #board, html.mobile #board-sel, html.mobile #btn-serial, html.mobile .btab[data-panel="serial"] { display: none; }
 @media (max-width: 900px) {
   body { grid-template-rows: 48px 3px 1fr 24px; }
   .topbar { gap: 8px; padding: 0 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }

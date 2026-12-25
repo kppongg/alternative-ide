@@ -153,7 +153,7 @@
       return { dir: 'web:' + stem + Date.now(), name: stem + Date.now() };
     },
     addRecent: async (dir) => (dir && dir.startsWith('web:') ? addRecent(dir) : recent()),
-    examples: async () => EX.map((e) => ({ name: e.name, dir: 'ex:' + e.name })),
+    examples: async (set) => EX.filter((e) => (e.set || 'x4') === (set || 'x4')).map((e) => ({ name: e.name, dir: 'ex:' + e.name })),
     openExample: async (dir) => { const e = EX.find((x) => 'ex:' + x.name === dir); return { dir, name: e.name, files: e.files.map((f) => ({ ...f })), readOnly: true, blocks: e.blocks || null }; },
     download: async (sk) => (sk.files.length === 1 && !sk.blocks ? download(sk.files[0].name, new Blob([sk.files[0].content], { type: 'text/plain' })) : download(sk.name + '.zip', zip(entries(sk)))),
 

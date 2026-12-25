@@ -21,7 +21,13 @@ let monaco, editor;
 let sketch = null;      // {dir, name, readOnly, isNew, files:[{name, model, savedVer}], removed:[]}
 let active = 0;
 let busy = false;
-let boardPorts = [], uf2Drive = null, chosenPort = null;
+let boardPorts = [], uf2Drive = null, uf2Board = null, chosenPort = null;
+// บอร์ดที่เลือก: มีผลกับการตรวจโค้ด/อัปโหลด ตัวจำลอง 3D ใช้หุ่นตัวเดิมทั้งสองบอร์ด
+const BOARDS = {
+  x4: { name: 'RAPTOR X4', chip: 'RP2040', drive: 'RPI-RP2', plugs: 8 },
+  '2350b': { name: 'RAPTOR 2350B', chip: 'RP2350B', drive: 'RP2350', plugs: 12 },
+};
+let board = BOARDS[localStorage.getItem('altide.board')] ? localStorage.getItem('altide.board') : 'x4';
 let lastErrors = [];
 let fontSize = +(localStorage.getItem('fontSize') || 15);
 let ws = null, preview = null, regenLock = false;
@@ -86,6 +92,7 @@ function init() {
   bindKeys();
   buildMenus();
   bindUi();
+  setBoard(board);
   window.ide.onLog(onLog);
   window.ide.onPorts(onPorts);
   window.ide.ports().then(onPorts);
@@ -179,9 +186,36 @@ function docMd(list) {
   return list.map((c) => `**${c.sig}**\n\n${c.doc}` + (c.inc ? `\n\n_ต้องมี_ \`#include <${c.inc}>\`` : '')).join('\n\n---\n\n');
 }
 
+// ====================================================================== บอร์ด
+function setBoard(id, why) {
+  if (!BOARDS[id]) return;
+  const changed = id !== board;
+  board = id;
+  localStorage.setItem('altide.board', id);
+  $('#board-sel').value = id;
+  window.RX4Blocks.setPlugs(BOARDS[id].plugs);
+  onPorts({ ports: boardPorts, uf2: uf2Drive, uf2Board });
+  if (changed) { log(`ใช้บอร์ด ${BOARDS[id].name}${why ? ' — ' + why : ''}\n`, 'ok'); buildMenus(); }
+}
+// โปรแกรมที่ใช้ได้เฉพาะ RAPTOR 2350B: ใช้ไลบรารี RaptorX42350B หรือบล็อกเซนเซอร์ A8–A11
+function needs2350B(sk) {
+  if (sk.files.some((f) => /^\s*#\s*include\s*[<"]RaptorX42350B/m.test(f.content))) return true;
+  const has = (o) => !!o && typeof o === 'object' && ((/^rx_(analog|digital)$/.test(o.type) && +(o.fields || {}).CH > 7) || Object.values(o).some(has));
+  try { return !!sk.blocks && has(JSON.parse(sk.blocks)); } catch (e2) { return false; }
+}
+// ข้อควรรู้เมื่อนำโปรแกรมไปใช้บนบอร์ดที่เลือก
+function boardNotes() {
+  const src = sketch.files.map((f) => f.model.getValue()).join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+  if (board === '2350b') {
+    if (/\bservo(Us|Off|Range)?\s*\(\s*0\s*[,)]/.test(src)) log('หมายเหตุ: RAPTOR 2350B มีช่องเซอร์โว S1–S6 ไม่มี S0 คำสั่ง servo(0, …) จะไม่ทำงาน\n', 'info');
+    if (/\bGPIO_A[4-7]\b/.test(src) && !/RaptorX42350B/.test(src)) log('หมายเหตุ: บน RAPTOR 2350B ให้เสียบอัลตราโซนิกที่ A8–A11 แทน A4–A7 (A6 → A10, A7 → A11)\n', 'info');
+  } else if (/\b(analog|digital)\s*\(\s*(A?8|A?9|A?10|A?11)\s*\)/.test(src)) log('หมายเหตุ: ช่อง A8–A11 มีเฉพาะ RAPTOR 2350B\n', 'info');
+}
+
 // ====================================================================== sketch model
 function lang(name) { return /\.(ino|c|cpp|h|hpp)$/i.test(name) ? 'cpp' : 'plaintext'; }
 function loadSketch(sk, { isNew = false } = {}) {
+  if (board !== '2350b' && needs2350B(sk)) setBoard('2350b', 'โปรแกรมนี้เขียนไว้สำหรับบอร์ดนี้');
   if (sketch) sketch.files.forEach((f) => f.model.dispose());
   sketch = {
     dir: sk.dir, name: sk.name, readOnly: !!sk.readOnly, isNew, removed: [],
@@ -429,11 +463,13 @@ async function buildMenus() {
       item('ปุ่มลัด', '', showKeys),
       item('รายการคำสั่ง RaptorX4', '', showCommands),
       '-',
-      item('เกี่ยวกับ Alternative IDE', '', () => alertBox('Alternative IDE', `เวอร์ชัน ${info.version}<br>โปรแกรมเขียนโค้ดสำหรับบอร์ด RAPTOR X4<br>ALTERNATIVE ROBOTICS<br><br><span style="color:var(--dim)">ใช้ arduino-cli + arduino-pico (Earle Philhower) + Monaco Editor</span>`)),
+      item('เกี่ยวกับ Alternative IDE', '', () => alertBox('Alternative IDE', `เวอร์ชัน ${info.version}<br>โปรแกรมเขียนโค้ดสำหรับบอร์ด RAPTOR X4 และ RAPTOR 2350B<br>ALTERNATIVE ROBOTICS<br><br><span style="color:var(--dim)">ใช้ arduino-cli + arduino-pico (Earle Philhower) + Monaco Editor</span>`)),
     ],
   };
   const ex = await window.ide.examples();
-  M.examples = [{ label: 'บล็อก' }, ...window.RX4Blocks.EXAMPLES.map((e, i) => ({ label: e.title, num: 'B' + (i + 1), fn: async () => { if (await askSaveFirst()) newSketch('blocks', e); } })), '-', { label: 'โค้ด C · RaptorX4' }, ...ex.map((e) => ({ label: e.name.replace(/^\d+_/, '').replace(/_/g, ' '), num: (e.name.match(/^\d+/) || [''])[0], fn: () => openExample(e.dir) }))];
+  const ex2 = board === '2350b' ? await window.ide.examples('2350b') : [];
+  const exItem = (e) => ({ label: e.name.replace(/^\d+_/, '').replace(/_/g, ' '), num: (e.name.match(/^\d+/) || [''])[0], fn: () => openExample(e.dir) });
+  M.examples = [{ label: 'บล็อก' }, ...window.RX4Blocks.EXAMPLES.map((e, i) => ({ label: e.title, num: 'B' + (i + 1), fn: async () => { if (await askSaveFirst()) newSketch('blocks', e); } })), '-', ...(ex2.length ? [{ label: 'โค้ด C · RAPTOR 2350B' }, ...ex2.map(exItem), '-'] : []), { label: ex2.length ? 'โค้ด C · RaptorX4 (ใช้ได้ทั้ง 2 บอร์ด)' : 'โค้ด C · RaptorX4' }, ...ex.map(exItem)];
   for (const [key, items] of Object.entries(M)) {
     const pop = $('#menu-' + key);
     pop.innerHTML = '';
@@ -484,6 +520,7 @@ function bindUi() {
   $('#btn-upload').onclick = upload;
   $('#btn-serial').onclick = toggleSerial;
   $('#board').onclick = choosePort;
+  $('#board-sel').onchange = (e) => { setBoard(e.target.value); e.target.blur(); };
   document.querySelectorAll('.btab').forEach((b) => { b.onclick = () => showPanel(b.dataset.panel); });
   $('#btn-clear').onclick = () => { if ($('#panel-serial').classList.contains('active')) $('#serial-out').textContent = ''; else $('#log').innerHTML = ''; };
   $('#btn-bottom-toggle').onclick = () => { $('#bottom').classList.toggle('min'); $('#btn-bottom-toggle').textContent = $('#bottom').classList.contains('min') ? '▴' : '▾'; };
@@ -587,7 +624,8 @@ async function compile() {
   $('#log').innerHTML = '';
   const est = +(localStorage.getItem('est:' + sketch.name) || 25000);
   progress('est', 'กำลังตรวจโค้ด…', est);
-  const r = await window.ide.compile(payload());
+  boardNotes();
+  const r = await window.ide.compile({ ...payload(), board });
   setBusy(false);
   if (r.busy) return;
   if (r.code === 0) localStorage.setItem('est:' + sketch.name, r.ms);
@@ -608,7 +646,8 @@ async function upload(custom) {
   await serialClose();
   const est = +(localStorage.getItem('est:' + sketch.name) || 25000) + 6000;
   progress('est', 'กำลังตรวจโค้ดและอัปโหลด…', est);
-  const r = await window.ide.upload({ sketch: custom || payload(), port });
+  if (!custom) boardNotes();
+  const r = await window.ide.upload({ sketch: custom || payload(), port, board });
   setBusy(false);
   if (r.busy) return;
   if (r.stage === 'compile') return handleResult(r, 'compile');
@@ -624,6 +663,10 @@ async function upload(custom) {
   }
   progress('err', 'อัปโหลดไม่สำเร็จ');
   if (r.noBoard) { showBootselHelp(); return; }
+  if (r.wrongBoard) {
+    setCards(`<div class="help"><h3>บอร์ดที่เสียบไม่ใช่ ${BOARDS[board].name}</h3><p>เลือกบอร์ดให้ตรงกับที่เสียบอยู่ (ช่องเลือกบอร์ดที่แถบด้านบน) แล้วกดอัปโหลดอีกครั้ง</p></div>`, 'bad', 'เลือกบอร์ดผิด');
+    return;
+  }
   const errs = window.ThaiErrors.parse((r.out || '') + '\n' + (r.err || ''));
   renderErrors(errs.length ? errs : [{ severity: 'error', file: null, line: 0, title: 'อัปโหลดไม่สำเร็จ', explain: 'ดูข้อความต้นฉบับด้านล่าง หรือใช้วิธี BOOTSEL (เมนู ช่วยเหลือ)', raw: [stripAnsi(r.err || '').trim().split('\n').slice(-6).join('\n')], tool: true }]);
 }
@@ -719,31 +762,34 @@ function setMarkers(errs) {
 }
 
 // ====================================================================== board ports
-function onPorts({ ports, uf2 }) {
-  boardPorts = ports || []; uf2Drive = uf2;
+// RAPTOR 2350B ใช้หมายเลข USB ของตัวเอง (2E8A:F00F) บอร์ดอื่นที่เป็น Pico แสดงเป็น RAPTOR X4 เหมือนเดิม
+const portName = (p) => (p.pid === '0xf00f' || p.pid === '0xf10f' ? BOARDS['2350b'].name : BOARDS.x4.name);
+function onPorts({ ports, uf2, uf2Board: ub }) {
+  boardPorts = ports || []; uf2Drive = uf2; uf2Board = ub || null;
+  const chip = board === 'x4' ? 'Raspberry Pi Pico (RP2040)' : `${BOARDS[board].name} (${BOARDS[board].chip})`;
   const pico = boardPorts.filter((p) => p.pico);
   const b = $('#board');
   let port = chosenPort && boardPorts.find((p) => p.address === chosenPort);
   if (!port) port = pico[0];
   if (port) {
     b.className = 'board ok';
-    $('#board-text').textContent = (port.pico ? 'RAPTOR X4' : 'พอร์ต') + ' · ' + port.address;
-    $('#st-board').textContent = `Raspberry Pi Pico (RP2040) · ${port.address}`;
+    $('#board-text').textContent = (port.pico ? portName(port) : 'พอร์ต') + ' · ' + port.address;
+    $('#st-board').textContent = `${chip} · ${port.address}`;
   } else if (uf2) {
     b.className = 'board boot';
     $('#board-text').textContent = `โหมด BOOTSEL · ${uf2.replace('\\', '')}`;
-    $('#st-board').textContent = 'บอร์ดอยู่ในโหมด BOOTSEL (ไดรฟ์ RPI-RP2)';
+    $('#st-board').textContent = `บอร์ดอยู่ในโหมด BOOTSEL (ไดรฟ์ ${BOARDS[uf2Board || board].drive})`;
   } else {
     b.className = 'board';
     $('#board-text').textContent = 'ไม่พบบอร์ด';
-    $('#st-board').textContent = 'Raspberry Pi Pico (RP2040) · ยังไม่เสียบบอร์ด';
+    $('#st-board').textContent = `${chip} · ยังไม่เสียบบอร์ด`;
   }
 }
 function choosePort() {
   if (!boardPorts.length) return showBootselHelp();
-  const rows = boardPorts.map((p) => `<button class="mi" data-a="${esc(p.address)}"><span>${esc(p.address)}</span><span class="k">${p.pico ? 'RAPTOR X4 / Pico' : esc(p.label || '')}</span></button>`).join('');
-  modal('เลือกพอร์ตของบอร์ด', `<div>${rows}</div><p style="color:var(--dim);font-size:12.5px">บอร์ด RAPTOR X4 จะแสดงเป็น "RAPTOR X4 / Pico" (USB VID 2E8A)</p>`, [['ปิด', closeModal]]);
-  document.querySelectorAll('#modal-body .mi').forEach((b) => { b.onclick = () => { chosenPort = b.dataset.a; closeModal(); onPorts({ ports: boardPorts, uf2: uf2Drive }); }; });
+  const rows = boardPorts.map((p) => `<button class="mi" data-a="${esc(p.address)}"><span>${esc(p.address)}</span><span class="k">${p.pico ? portName(p) + (portName(p) === BOARDS.x4.name ? ' / Pico' : '') : esc(p.label || '')}</span></button>`).join('');
+  modal('เลือกพอร์ตของบอร์ด', `<div>${rows}</div><p style="color:var(--dim);font-size:12.5px">บอร์ด RAPTOR X4 จะแสดงเป็น "RAPTOR X4 / Pico" (USB VID 2E8A) บอร์ด RAPTOR 2350B จะแสดงเป็น "RAPTOR 2350B" หลังอัปโหลดโปรแกรมครั้งแรก</p>`, [['ปิด', closeModal]]);
+  document.querySelectorAll('#modal-body .mi').forEach((b) => { b.onclick = () => { chosenPort = b.dataset.a; closeModal(); onPorts({ ports: boardPorts, uf2: uf2Drive, uf2Board }); }; });
 }
 function currentPort() {
   const p = chosenPort && boardPorts.find((x) => x.address === chosenPort);
@@ -853,11 +899,11 @@ function showBootselHelp(beforeUpload) {
   <ol>
     <li>เสียบสาย USB-C ให้แน่น (สายต้องส่งข้อมูลได้ ไม่ใช่สายชาร์จอย่างเดียว)</li>
     <li>ถ้ายังไม่เจอ: <b>กดปุ่ม BOOT ค้างไว้</b> แล้วกด <b>RESET</b> หนึ่งครั้ง จากนั้นปล่อย BOOT</li>
-    <li>จะมีไดรฟ์ชื่อ <b>RPI-RP2</b> ขึ้นมา และมุมขวาบนจะเป็น "โหมด BOOTSEL"</li>
+    <li>จะมีไดรฟ์ชื่อ <b>${BOARDS[board].drive}</b> ขึ้นมา และมุมขวาบนจะเป็น "โหมด BOOTSEL"</li>
     <li>กด <b>อัปโหลดลงบอร์ด</b> อีกครั้ง โปรแกรมจะคัดลอกไฟล์ให้เอง</li>
   </ol>
-  <p style="margin-top:8px;color:var(--muted);font-size:13px">หรือลากไฟล์ <code>.uf2</code> ไปวางในไดรฟ์ RPI-RP2 เอง ไฟล์อยู่ที่โฟลเดอร์ build หลังกดตรวจโค้ด</p></div>`;
-  if (beforeUpload) { log('ยังไม่พบบอร์ด: จะตรวจโค้ดก่อน แล้วลองหาไดรฟ์ RPI-RP2\n', 'info'); return; }
+  <p style="margin-top:8px;color:var(--muted);font-size:13px">หรือลากไฟล์ <code>.uf2</code> ไปวางในไดรฟ์ ${BOARDS[board].drive} เอง ไฟล์อยู่ที่โฟลเดอร์ build หลังกดตรวจโค้ด</p></div>`;
+  if (beforeUpload) { log('ยังไม่พบบอร์ด: จะตรวจโค้ดก่อน แล้วลองหาไดรฟ์ ' + BOARDS[board].drive + '\n', 'info'); return; }
   setCards(html, 'bad', 'ไม่พบบอร์ด');
 }
 function showKeys() {
@@ -868,7 +914,8 @@ function showCommands() {
   const groups = {};
   for (const [sig, doc, g] of window.RX4_COMMANDS) (groups[g] = groups[g] || []).push([sig, doc]);
   const html = Object.entries(groups).map(([g, l]) => `<h3 style="color:var(--amber);font-size:14px;margin:14px 0 4px">${esc(g)}</h3>` + l.map(([s, d]) => `<div style="margin:3px 0"><code>${esc(s.replace(/^\S+\s+/, ''))}</code> ${esc(d)}</div>`).join('')).join('');
-  modal('รายการคำสั่ง RaptorX4', `<div style="max-height:60vh;overflow:auto;font-size:13px">${html}</div>`, [['ปิด', closeModal, true]]);
+  const diff = board === '2350b' ? '<p style="margin:0 0 8px"><b>บน RAPTOR 2350B</b> ใช้คำสั่งชุดนี้ได้เหมือนกัน ต่างกันที่: เซนเซอร์มี A0–A11, เซอร์โวมี S1–S6 (ไม่มี S0), อัลตราโซนิกเสียบ A10 (trig) กับ A11 (echo)<br>คำสั่งของไลบรารี <code>RaptorX42350B.h</code> ดูได้จากเมนู ตัวอย่าง → โค้ด C · RAPTOR 2350B</p>' : '';
+  modal('รายการคำสั่ง RaptorX4', `<div style="max-height:60vh;overflow:auto;font-size:13px">${diff}${html}</div>`, [['ปิด', closeModal, true]]);
 }
 
 // ====================================================================== blocks mode

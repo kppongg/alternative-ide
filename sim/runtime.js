@@ -366,12 +366,43 @@
     // ตัวแปรปรับจูนของ Mission ที่โปรแกรมอาจกำหนดค่า (ไม่มีผลในตัวจำลอง)
     for (const k of ['valueSen', 'Angle_Z', 'ValueEncoder_SpinL', 'ValueEncoder_SpinR', 'lowspeed', 'TurnSpeed', 'SpeedMax', 'SpeedBoost', 'Speed_SpinL', 'Speed_SpinR', 'ValueEncoder_TurnL', 'ValueEncoder_TurnR']) A[k] = 0;
 
+    // ---- ไลบรารี RaptorX42350B (บอร์ด RAPTOR 2350B): หุ่นตัวเดิม แต่คำสั่งขับใช้ค่า -1000..1000 และตำแหน่งเส้น -1000 (A0) .. 1000
+    function api2350() {
+      const m = (v) => (v === 2222 || v === 3333 ? 0 : v / 10);
+      const Motor = async (a, b, c, d) => { setM(1, m(a)); setM(2, m(b)); setM(3, m(c)); setM(4, m(d)); await cost(0.05); };
+      const nothing = async () => {};
+      const half = (f) => async () => Math.round(f() / 2);   // GetEncode นับครึ่งหนึ่งของ x4 เหมือน ZEED32
+      const dir = { fd: [1, 1], bk: [-1, -1], sl: [-1, 1], sr: [1, -1] }, go = {};
+      for (const [k, [l, r]] of Object.entries(dir)) go[k] = (s) => drive(l * m(s), r * m(s));
+      // ไลบรารีนี้นับ A0 เป็นตัวซ้ายสุดของแถบเซนเซอร์ (หุ่นจำลองแบบแถบเรียง A0 จากขวา)
+      const plug = (ch) => (S.robot === 'bar' && ch >= 0 && ch < 8 ? 7 - ch : ch);
+      const analog = (ch) => A.analog(plug(ch | 0));
+      return { ...A, ...go, Motor,
+        analog, digital: async (ch) => ((await analog(ch)) > 1500 ? 1 : 0), Analog: (ch) => A.Analog(plug(ch | 0)),
+        motor: async (ch, v, c, d) => { if (c !== undefined) return Motor(ch, v, c, d); setM(ch, m(v)); await cost(0.02); },
+        MT: (l, r) => drive(m(l), m(r)), fd2: (l, r) => drive(m(l), m(r)), bk2: (l, r) => drive(-m(l), -m(r)),
+        linePosition: async (n = 8) => {
+          let sum = 0, w = 0, seen = false;
+          for (let i = 0; i < n; i++) { const v = await A.lineRead(plug(i)); if (v > 400) seen = true; if (v > 80) { sum += v; w += v * i; } }
+          if (!seen) return lineLast < 0 ? -1000 : 1000;
+          return (lineLast = Math.round(w * 2000 / (sum * (n - 1)) - 1000));
+        },
+        CalibrateLine: async (n, ms = 4000) => A.lineCalibrate(ms),
+        GetEncodeL: half(encL), GetEncodeR: half(encR), GetEncodeAvg: half(encAvg),
+        BeginRaptor: A.BeginEASY32, SetupGyro: async () => true, gyroOK: async () => true, beginADC: nothing, SetupServo: nothing,
+        Servo: A.servo, SW1: A.waitSW_OK, SW2: A.waitSW_A, BZ: async (n = 1, ms = 80) => { for (let i = 0; i < n; i++) { await A.sound(2000, ms); await A.delay(50); } },
+        motorVoltage: nothing, motorCounts: nothing, motorRated: nothing, motorPID: nothing, motorRamp: nothing,
+        motorRPM: async (ch) => Math.round((await A.motorSpeed(ch)) * 60 / S.cpr), batteryCells: async () => 2, batteryLow: async () => false,
+      };
+    }
+
     // ---- รันโปรแกรม
     async function run(src) {
       stop();
       reset();
       skipped.clear();
-      const b = Tr.build(src, Object.keys(A));
+      const api = /^\s*#\s*include\s*[<"]RaptorX42350B/m.test(src) ? api2350() : A;
+      const b = Tr.build(src, Object.keys(api));
       if (b.error) { S.status = 'error'; S.error = 'แปลงโค้ดเพื่อจำลองไม่ได้: ' + b.error.message + (b.warn.length ? ' — ' + b.warn.join(', ') : ''); emit('status', S); return { error: S.error, js: b.js }; }
       S.skipped = b.stubs || [];
       // เลือกหุ่นตามโค้ด: Mission -> หุ่นภารกิจ, ใช้คำสั่งตามเส้น -> หุ่นแถบ 8 ตัว
@@ -380,7 +411,7 @@
       myRun = ++runId; wall0 = now(); simAtWall0 = 0; paused = false;
       S.status = 'running'; emit('status', S);
       try {
-        const prog = await b.fn(A);
+        const prog = await b.fn(api);
         if (!prog.setup && !prog.loop) throw new Error('ไม่พบฟังก์ชัน setup() หรือ loop()');
         if (prog.WF) Object.assign(A, { WF: prog.WF, WB: prog.WB, DF: prog.DF, DB: prog.DB });
         if (prog.setup) await prog.setup();

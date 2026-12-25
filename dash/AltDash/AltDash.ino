@@ -38,7 +38,12 @@ void loop() {
   static unsigned long t = 0;
   if (millis() - t < 100) { if (hasGyro) gyroUpdate(); return; }
   t = millis();
-  for (int i = 0; i < 8; i++) { Serial.print("@A"); Serial.print(i); Serial.print('='); Serial.println(analog(i)); }
+#ifdef RAPTOR_2350B
+  const int PLUGS = 12;
+#else
+  const int PLUGS = 8;
+#endif
+  for (int i = 0; i < PLUGS; i++) { Serial.print("@A"); Serial.print(i); Serial.print('='); Serial.println(analog(i)); }
   for (int i = 1; i <= 4; i++) { Serial.print("@E"); Serial.print(i); Serial.print('='); Serial.println(encoder(i)); }
   Serial.print("@SW_A="); Serial.println(SW_A());
   Serial.print("@SW_B="); Serial.println(SW_B());

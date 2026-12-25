@@ -5,7 +5,7 @@ window.Dash = (function () {
   let root, grid, lastSeen = 0, raf = 0;
   const LABEL = { A0: 'เซนเซอร์ A0', A1: 'เซนเซอร์ A1', A2: 'เซนเซอร์ A2', A3: 'เซนเซอร์ A3', A4: 'เซนเซอร์ A4', A5: 'เซนเซอร์ A5', A6: 'เซนเซอร์ A6', A7: 'เซนเซอร์ A7',
     E1: 'เอนโค้ดเดอร์ 1', E2: 'เอนโค้ดเดอร์ 2', E3: 'เอนโค้ดเดอร์ 3', E4: 'เอนโค้ดเดอร์ 4', SW_A: 'ปุ่ม A', SW_B: 'ปุ่ม B', SW_OK: 'ปุ่ม OK', KNOB: 'ปุ่มหมุน', BATT: 'แบต (V)', YAW: 'มุมหัน (°)' };
-  const RANGE = (k) => (/^A\d$|KNOB/.test(k) ? [0, 4095] : /^SW_/.test(k) ? [0, 1] : k === 'BATT' ? [0, 13] : k === 'YAW' ? [-180, 180] : null);
+  const RANGE = (k) => (/^A\d+$|KNOB/.test(k) ? [0, 4095] : /^SW_/.test(k) ? [0, 1] : k === 'BATT' ? [0, 13] : k === 'YAW' ? [-180, 180] : null);
 
   function mount(el, send) {
     root = el;

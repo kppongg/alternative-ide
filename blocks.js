@@ -5,6 +5,9 @@
   const C = { start: '#c88a1e', motor: '#d9603b', sensor: '#2f9e8f', line: '#3c8f4a', servo: '#7b5cc4', gyro: '#3b77c7', sound: '#c0508a', mission: '#a5682a', show: '#5b6b7d', rx4: '#c23b2e', rx4set: '#8e2a52', cfg: '#6d4c41' };
   const CH = (a, b, pre = '') => Array.from({ length: b - a + 1 }, (_, i) => [pre + (a + i), String(a + i)]);
   const SENS = Array.from({ length: 8 }, (_, i) => ['A' + i, String(i)]);
+  // ช่อง A8–A11 มีเฉพาะ RAPTOR 2350B (คำสั่งเดินตามเส้นใช้ A0–A7 เท่านั้น)
+  const SENS_ALL = SENS.slice();
+  const setPlugs = (n) => { SENS_ALL.length = 8; for (let i = 8; i < n; i++) SENS_ALL.push(['A' + i, String(i)]); };
   const num = (name, check = 'Number') => ({ type: 'input_value', name, check });
   // บล็อกตั้งค่า: แต่ละแถว = ข้อความ + [ชื่อค่าในโค้ด C, ค่าตั้งต้น] ...  ค่าเหล่านี้ใส่ลงไฟล์หลักตอนสร้างโค้ด
   const CFG = {};
@@ -41,8 +44,8 @@
     { type: 'rx_encoder', message0: 'เอนโค้ดเดอร์ %1', args0: [{ type: 'field_dropdown', name: 'CH', options: CH(1, 4, 'E') }], output: 'Number', colour: C.motor },
     { type: 'rx_encoder_reset', message0: 'ล้างค่าเอนโค้ดเดอร์ทั้งหมด', previousStatement: null, nextStatement: null, colour: C.motor },
     // ---------- เซนเซอร์
-    { type: 'rx_analog', message0: 'ค่าเซนเซอร์ %1', args0: [{ type: 'field_dropdown', name: 'CH', options: SENS }], output: 'Number', colour: C.sensor, tooltip: '0–4095' },
-    { type: 'rx_digital', message0: 'เซนเซอร์ %1 แบบดิจิทัล', args0: [{ type: 'field_dropdown', name: 'CH', options: SENS }], output: 'Number', colour: C.sensor, tooltip: '0 หรือ 1' },
+    { type: 'rx_analog', message0: 'ค่าเซนเซอร์ %1', args0: [{ type: 'field_dropdown', name: 'CH', options: SENS_ALL }], output: 'Number', colour: C.sensor, tooltip: '0–4095' },
+    { type: 'rx_digital', message0: 'เซนเซอร์ %1 แบบดิจิทัล', args0: [{ type: 'field_dropdown', name: 'CH', options: SENS_ALL }], output: 'Number', colour: C.sensor, tooltip: '0 หรือ 1' },
     { type: 'rx_button', message0: 'ปุ่ม %1 ถูกกด', args0: [{ type: 'field_dropdown', name: 'B', options: [['OK', 'OK'], ['A', 'A'], ['B', 'B']] }], output: 'Boolean', colour: C.sensor },
     { type: 'rx_knob', message0: 'ค่าปุ่มหมุน', output: 'Number', colour: C.sensor, tooltip: '0–4095' },
     { type: 'rx_battery', message0: 'แรงดันแบต (โวลต์)', output: 'Number', colour: C.sensor },
@@ -700,7 +703,7 @@
     for (const b of right) { b.moveTo(new B.utils.Coordinate(40 + lw + 80, yr)); yr += b.getHeightWidth().height + 40; }
   }
 
-  window.RX4Blocks = { generate, TOOLBOX, START, THEME, fromC, layoutTops };
+  window.RX4Blocks = { generate, TOOLBOX, START, THEME, fromC, layoutTops, setPlugs };
 })();
 
 // ---- ตัวอย่างโปรแกรมบล็อก

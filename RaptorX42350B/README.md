@@ -2,35 +2,40 @@
 
 เขียนใหม่สำหรับชิป RP2350B โดยใช้ชื่อคำสั่งเดียวกับหุ่น Zeed32 ไม่ต้องลงไลบรารีอื่นเพิ่ม
 
-| โฟลเดอร์ | คืออะไร |
-|---|---|
-| `RaptorX42350B` | ตัวไลบรารี พร้อม 9 ตัวอย่าง |
-| `RaptorX42350B.zip` | ไลบรารีเดียวกัน สำหรับติดตั้งจากเมนู |
-| `hardware` | ชื่อบอร์ด RAPTOR 2350B สำหรับเมนู Board |
-| `RaptorX42350B_SPTx4` | โปรแกรมภารกิจ SPTx4 ของหุ่น Zeed32 ที่ย้ายมาบอร์ดนี้แล้ว |
+ดาวน์โหลดไฟล์เดียว **[RaptorX42350B.zip](https://github.com/kppongg/alternative-ide/raw/main/RaptorX42350B/RaptorX42350B.zip)** มีครบทั้งไลบรารี ชื่อบอร์ด ตัวอย่าง 9 ชุด โปรแกรมภารกิจ SPTx4 และตัวติดตั้ง
 
 > **สถานะ:** คอมไพล์ผ่านทุกโปรแกรม ขาตรงกับแบบบอร์ด และทดสอบลูปคุมความเร็วกับสัญญาณจอในแบบจำลองแล้ว
 > แต่**ยังไม่ได้ลองกับบอร์ดจริง** เพราะยังไม่มีบอร์ด ครั้งแรกให้ยกล้อลอยจากพื้นเสมอ
 
 ## 1. ติดตั้ง
 
-ชื่อ RAPTOR 2350B จะ**ไม่ขึ้นใน Boards Manager** เพราะช่องนั้นค้นหาได้เฉพาะบอร์ดที่ประกาศบนอินเทอร์เน็ต ชื่อจะขึ้นในเมนู Tools > Board หลังทำครบ 4 ข้อ
+**ต้องมีก่อน:** Windows, อินเทอร์เน็ต และ Arduino IDE 2 ที่เคยเปิดแล้วอย่างน้อยหนึ่งครั้ง
 
-1. File > Preferences > Additional boards manager URLs เพิ่มบรรทัดนี้ (ของเดิมไม่ต้องลบ)
+1. คลิกขวาที่ `RaptorX42350B.zip` เลือก **Extract All** (แตกไฟล์)
+2. ปิด Arduino IDE
+3. เปิดโฟลเดอร์ที่แตกออกมา ดับเบิลคลิก **INSTALL.bat** รอจนขึ้นว่า "ติดตั้งครบแล้ว"
+   - ครั้งแรกจะดาวน์โหลดชุดคอมไพล์ ใช้เวลาหลายนาที
+   - ถ้า Windows ขึ้นหน้าต่างเตือน กด More info แล้วกด Run anyway
+4. เปิด Arduino IDE เลือก Tools > Board > RAPTOR Boards > **RAPTOR 2350B**
+
+ตัวอย่างอยู่ที่ File > Examples > RaptorX42350B
+
+<details><summary>ติดตั้งเอง (Mac, Linux หรือ INSTALL.bat ใช้ไม่ได้)</summary>
+
+1. File > Preferences > Additional boards manager URLs เพิ่ม
    `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json`
-2. Tools > Board > Boards Manager ค้นหา `rp2040` ลงตัวของ **Earle F. Philhower, III** รุ่น **6.5.0** (ไฟล์ชื่อบอร์ดทำมาคู่กับรุ่นนี้)
-3. คัดลอกโฟลเดอร์ `hardware` ไปไว้ใน `Documents\Arduino` ให้ได้ `Documents\Arduino\hardware\raptor\rp2040\boards.txt` แล้วปิดเปิด Arduino IDE
-4. Sketch > Include Library > Add .ZIP Library เลือก `RaptorX42350B.zip`
+2. Boards Manager ค้นหา `rp2040` ลงตัวของ Earle F. Philhower, III รุ่น **6.5.0**
+3. Sketch > Include Library > Add .ZIP Library เลือก `RaptorX42350B.zip`
+4. แตกไฟล์ zip คัดลอกโฟลเดอร์ `install/hardware` ไปไว้ในโฟลเดอร์ Arduino ใน Documents ให้ได้ `Arduino/hardware/raptor/rp2040/boards.txt` แล้วปิดเปิด Arduino IDE
 
-จากนั้นเลือก Tools > Board > RAPTOR Boards > **RAPTOR 2350B** ชิปกับขนาดหน่วยความจำตั้งไว้ให้แล้ว
-
-ถ้าไม่ทำข้อ 3 ใช้บอร์ด Generic RP2350 แทนได้ โดยตั้ง Chip Variant = RP2350B และ Flash Size = 2MB (no FS)
+ถ้าไม่ทำข้อ 4 ใช้บอร์ด Generic RP2350 แทนได้ ตั้ง Chip Variant = RP2350B และ Flash Size = 2MB (no FS)
+</details>
 
 ## 2. ใช้ครั้งแรก
 
 1. อัปโหลด `02_BoardTest` ดูว่าจอ ปุ่ม เซนเซอร์ และไจโรขึ้นครบ
 2. อัปโหลด `01_RobotSetup` ยกล้อลอย แล้วทำตามจอ บอร์ดจะจำทิศมอเตอร์ ทิศเอนโค้ดเดอร์ จำนวนนับต่อรอบ และแกนไจโร
-3. อัปโหลด `RaptorX42350B_SPTx4` กด A เพื่อคาลิเบรตเซนเซอร์ แล้วกด OK เพื่อวิ่ง
+3. อัปโหลด `10_SPTx4` กด A เพื่อคาลิเบรตเซนเซอร์ แล้วกด OK เพื่อวิ่ง
 4. จูนระยะและความเร็วใหม่ เพราะมอเตอร์กับไฟไม่เท่าหุ่นเดิม
 
 **ถ้าข้ามขั้น 2** ตัวเลขใน `Motor()` จะเป็นแรงดัน ไม่ใช่ RPM ความเร็วต่ำๆ เช่น 80 ล้ออาจไม่หมุน
